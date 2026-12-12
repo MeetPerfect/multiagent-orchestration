@@ -153,6 +153,7 @@ class Orchestrator:
             summary=out.text,
             tokens=budget.tokens_used,
             tool_calls=budget.tool_calls_used,
+            findings=list(out.findings),
         )
 
     # ------------------------------------------------------------------

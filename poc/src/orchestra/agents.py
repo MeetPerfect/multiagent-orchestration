@@ -20,6 +20,8 @@ class AgentOutput:
     text: str
     tokens: int = 0
     tool_calls: int = 0
+    # 结构化结论，供归并阶段裁决：[{key, value, confidence}]
+    findings: list[dict] = field(default_factory=list)
 
 
 class Agent(Protocol):
@@ -44,6 +46,8 @@ class FakeAgent:
     fail_times: int = 0
     fatal: bool = False
     hang_s: float = 0.0
+    claims: dict[str, str] = field(default_factory=dict)
+    confidence: float = 1.0
     _seen: dict[str, int] = field(default_factory=dict)
 
     async def run(self, subtask: Subtask, budget: Budget) -> AgentOutput:
@@ -68,4 +72,8 @@ class FakeAgent:
             text=f"[{self.role}] {subtask.kind.value}: {subtask.input[:40]}",
             tokens=self.tokens,
             tool_calls=self.tool_calls,
+            findings=[
+                {"key": k, "value": v, "confidence": self.confidence}
+                for k, v in self.claims.items()
+            ],
         )

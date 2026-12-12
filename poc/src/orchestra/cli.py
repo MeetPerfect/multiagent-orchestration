@@ -13,6 +13,7 @@ from pathlib import Path
 from .agents import FakeAgent
 from .budget import BudgetLimits
 from .idempotency import NullResultStore, SqliteResultStore
+from .merger import merge_results
 from .models import Subtask, SubtaskKind
 from .orchestrator import Orchestrator, OrchestratorConfig
 from .retry import RetryPolicy
@@ -45,8 +46,19 @@ async def main() -> None:
     collector = SpanCollector(args.trace_out or None)
     orch = Orchestrator(
         agents={
-            "researcher": FakeAgent(role="researcher", latency_s=0.15, tokens=420),
-            "reviewer": FakeAgent(role="reviewer", latency_s=0.1, tokens=260, tool_calls=2),
+            "researcher": FakeAgent(
+                role="researcher",
+                latency_s=0.15,
+                tokens=420,
+                claims={"并发收益": "有", "首选框架": "LangGraph"},
+            ),
+            "reviewer": FakeAgent(
+                role="reviewer",
+                latency_s=0.1,
+                tokens=260,
+                tool_calls=2,
+                claims={"并发收益": "有", "首选框架": "CrewAI"},
+            ),
         },
         store=store,
         config=OrchestratorConfig(
@@ -60,6 +72,10 @@ async def main() -> None:
         run = await orch.run("demo-task", build_scenario())
         print(f"\n=== run {i + 1} ===")
         print(json.dumps(run.summary(), ensure_ascii=False, indent=2))
+
+    report = merge_results(run.task_id, run.results)
+    print("\n=== merge ===")
+    print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
 
     print("\n=== trace ===")
     print(json.dumps(collector.summary(), ensure_ascii=False, indent=2))

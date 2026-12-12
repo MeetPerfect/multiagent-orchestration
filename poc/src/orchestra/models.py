@@ -68,6 +68,8 @@ class SubtaskResult:
     elapsed_ms: int = 0
     attempts: int = 0
     from_cache: bool = False
+    # 结构化结论：[{key, value, confidence}]，供归并阶段做冲突裁决
+    findings: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +84,7 @@ class SubtaskResult:
             "elapsed_ms": self.elapsed_ms,
             "attempts": self.attempts,
             "from_cache": self.from_cache,
+            "findings": self.findings,
         }
 
     @classmethod
@@ -98,6 +101,7 @@ class SubtaskResult:
             elapsed_ms=data.get("elapsed_ms", 0),
             attempts=data.get("attempts", 0),
             from_cache=data.get("from_cache", False),
+            findings=data.get("findings", []),
         )
 
 

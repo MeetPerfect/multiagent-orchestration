@@ -11,7 +11,7 @@ PYTHONPATH=src python3 -m orchestra.cli --runs 2          # 跑两次，第二�
 PYTHONPATH=src python3 -m orchestra.cli --db ./run.db    # 幂等库落盘，跨进程也生效
 PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与基线比对
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
-python3 -m unittest discover -s tests -v                 # 39 个用例
+python3 -m unittest discover -s tests -v                 # 49 个用例
 ```
 
 预期：CLI 第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
@@ -37,6 +37,18 @@ python3 -m unittest discover -s tests -v                 # 39 个用例
 
 回退判定阈值写死在 `regression.Thresholds`：token 涨幅 >10%、墙钟涨幅 >20%、成功率或覆盖率下降 >2pp 即报错退出（退出码 1），可直接挂 CI。
 
+## 归并与冲突裁决
+
+子 agent 除了 `summary`，还可以回传结构化结论 `findings: [{key, value, confidence}]`。
+`merger.merge_results()` 按 key 聚合：
+
+- 值一致 → 直接写进 `facts`
+- 值冲突 → 置信度加权的多数票；前两名差距 < `TIE_MARGIN`（默认 0.15）判为**裁决不了**
+- 未裁决的 key 进 `unresolved`，报告 `degraded=true`，交调用方决定重跑 / 降级 / 转人工
+- 失败分支不参与投票，避免"没跑出结论"被当成反对票
+
+`python3 -m orchestra.cli` 的 `=== merge ===` 段可以直接看到 3:1 的多数票裁决结果。
+
 ## 目录
 
 ```
@@ -46,12 +58,13 @@ src/orchestra/
   idempotency.py   幂等键 {task_id}:{subtask_type}:{input_hash} + SQLite 主键去重
   retry.py         仅可重试错误退避（Temporal 默认：系数 2.0、上限 100×initial）
   agents.py        子 agent 协议 + 可注入故障的 FakeAgent
+  merger.py        结构化结论归并、置信度加权多数票、平票标记未裁决
   baseline.py      单 agent 串行基线，带上下文累积成本
   regression.py    fixtures 回放、四项指标、基线快照与回退判定
   tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             39 个用例，覆盖下面判据
+tests/             49 个用例，覆盖下面判据
 fixtures/          regression.jsonl（用例）+ baseline.json（快照）
 ```
 
@@ -67,6 +80,7 @@ fixtures/          regression.jsonl（用例）+ baseline.json（快照）
 | 扇出墙钟 ≈ 最慢分支，不是求和 | `test_fanout_wall_time_is_slowest_not_sum` |
 | 单 agent 上下文累积会推高 token | `test_context_overhead_accumulates` |
 | token/墙钟/成功率回退能被检出 | `TestCompare` 系列 |
+| 多数票 / 高置信度翻转 / 平票不裁决 | `TestMerge` 系列 |
 
 ## 设计取舍
 

@@ -14,6 +14,7 @@ from .errors import (
     SubtaskFailed,
 )
 from .idempotency import NullResultStore, SqliteResultStore
+from .merger import Conflict, MergedReport, merge_results
 from .models import (
     Status,
     Subtask,
@@ -38,6 +39,9 @@ __all__ = [
     "SubtaskFailed",
     "SqliteResultStore",
     "NullResultStore",
+    "merge_results",
+    "MergedReport",
+    "Conflict",
     "Status",
     "Subtask",
     "SubtaskKind",
