@@ -22,6 +22,7 @@ from .checkpoint import CheckpointStore, RunState
 from .errors import BudgetExceeded, OrchestrationError
 from .idempotency import ResultStore
 from .models import Status, Subtask, SubtaskResult, TaskRun
+from .quota import QuotaManager
 from .retry import RetryPolicy, call_with_retry
 
 
@@ -49,6 +50,7 @@ class Orchestrator:
         on_span: Callable[[dict], None] | None = None,
         gate: ApprovalGate | None = None,
         checkpoints: CheckpointStore | None = None,
+        quota: QuotaManager | None = None,
     ) -> None:
         self.agents = agents
         self.store = store
@@ -57,10 +59,20 @@ class Orchestrator:
         self._on_span = on_span
         self.gate = gate
         self.checkpoints = checkpoints
+        self.quota = quota
         self._state_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
-    async def run(self, task_id: str, subtasks: list[Subtask]) -> TaskRun:
+    async def run(
+        self, task_id: str, subtasks: list[Subtask], *, tenant: str = "default"
+    ) -> TaskRun:
+        if self.quota is not None:
+            self.quota.check_subtask_count(len(subtasks))
+            async with self.quota.slot(tenant):
+                return await self._run_inner(task_id, subtasks)
+        return await self._run_inner(task_id, subtasks)
+
+    async def _run_inner(self, task_id: str, subtasks: list[Subtask]) -> TaskRun:
         started = time.monotonic()
         state = self.checkpoints.get(task_id) if self.checkpoints else None
         if state is None:

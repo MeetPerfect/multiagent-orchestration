@@ -11,7 +11,7 @@ PYTHONPATH=src python3 -m orchestra.cli --runs 2          # 跑两次，第二�
 PYTHONPATH=src python3 -m orchestra.cli --db ./run.db    # 幂等库落盘，跨进程也生效
 PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与基线比对
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
-python3 -m unittest discover -s tests -v                 # 110 个用例
+python3 -m unittest discover -s tests -v                 # 123 个用例
 ```
 
 预期：CLI 第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
@@ -36,6 +36,17 @@ python3 -m unittest discover -s tests -v                 # 110 个用例
 - **墙钟**：扇出等于最慢分支，串行是求和；本例里超时预算反过来让扇出多等了 1s，属于预期内的代价。
 
 回退判定阈值写死在 `regression.Thresholds`：token 涨幅 >10%、墙钟涨幅 >20%、成功率或覆盖率下降 >2pp 即报错退出（退出码 1），可直接挂 CI。
+
+## 并发配额
+
+```python
+orch = Orchestrator(agents, store, config, quota=QuotaManager(QuotaConfig(max_inflight_per_tenant=4)))
+run = await orch.run(task_id, subtasks, tenant="acme")
+```
+
+默认**拒绝而不是排队**：名额满了直接 `QUOTA_EXCEEDED`。多 agent 系统里排队堆积最坑——
+上游以为在跑，实际排在几千条后面，最后集体超时，还查不出根因。需要排队必须显式
+`wait=True` 并给 `timeout`。
 
 ## 工具白名单与凭证
 
@@ -143,11 +154,12 @@ src/orchestra/
   checkpoint.py    run 级断点续跑：每完成一个子任务落一次状态，重启后跳过已完成分支
   tools.py         工具注册表 + 角色白名单 + 预算计数 + 不可信输出包装
   credentials.py   按任务签发凭证：scope / 有效期 / task_id 三重校验
+  quota.py         并发配额：租户在途上限、子任务数上限，超限拒绝而非排队
   llm.py           OpenAI 兼容客户端 + LLMAgent，HTTP 错误映射到可重试/致命
   tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             110 个用例，覆盖下面判据
+tests/             123 个用例，覆盖下面判据
 fixtures/          regression.jsonl（用例）+ baseline.json（快照）
 examples/          live_run.py（接真实模型，不在 CI 跑）
 ```
