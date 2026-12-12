@@ -11,7 +11,7 @@ PYTHONPATH=src python3 -m orchestra.cli --runs 2          # 跑两次，第二�
 PYTHONPATH=src python3 -m orchestra.cli --db ./run.db    # 幂等库落盘，跨进程也生效
 PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与基线比对
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
-python3 -m unittest discover -s tests -v                 # 75 个用例
+python3 -m unittest discover -s tests -v                 # 88 个用例
 ```
 
 预期：CLI 第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
@@ -36,6 +36,21 @@ python3 -m unittest discover -s tests -v                 # 75 个用例
 - **墙钟**：扇出等于最慢分支，串行是求和；本例里超时预算反过来让扇出多等了 1s，属于预期内的代价。
 
 回退判定阈值写死在 `regression.Thresholds`：token 涨幅 >10%、墙钟涨幅 >20%、成功率或覆盖率下降 >2pp 即报错退出（退出码 1），可直接挂 CI。
+
+## 高危操作审批
+
+子任务设 `requires_approval=True` 后，执行前必须先过闸门：
+
+```python
+Orchestrator(agents, store, config, gate=RecordingGate(your_gate))
+```
+
+四条约束都测了：
+
+- **fail-closed**：没配闸门、闸门抛异常、审批超时，全部按拒绝处理，不会因为"忘了配"而放行
+- 拒绝返回 `APPROVAL_DENIED`，必选子任务失败、可选子任务降级
+- 拒绝结果**不写幂等库**——补批后重跑能正常执行，不会一直读到旧拒绝
+- `RecordingGate` 记录每次请求与决定，可直接落审计日志
 
 ## 看板指标
 
@@ -92,11 +107,12 @@ src/orchestra/
   baseline.py      单 agent 串行基线，带上下文累积成本
   regression.py    fixtures 回放、四项指标、基线快照与回退判定
   report.py        看板汇总：失败率、降级率、冲突率、单任务成本、p50/p95 墙钟
+  approval.py      高危操作审批闸门，未配置/超时/异常一律 fail-closed
   llm.py           OpenAI 兼容客户端 + LLMAgent，HTTP 错误映射到可重试/致命
   tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             75 个用例，覆盖下面判据
+tests/             88 个用例，覆盖下面判据
 fixtures/          regression.jsonl（用例）+ baseline.json（快照）
 examples/          live_run.py（接真实模型，不在 CI 跑）
 ```

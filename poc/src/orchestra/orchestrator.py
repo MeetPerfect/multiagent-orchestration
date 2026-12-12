@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .agents import Agent
+from .approval import ApprovalGate, ApprovalDenied, build_request, request_approval
 from .budget import Budget, BudgetLimits
 from .errors import BudgetExceeded, OrchestrationError
 from .idempotency import ResultStore
@@ -28,6 +29,7 @@ class OrchestratorConfig:
     limits: BudgetLimits = None  # type: ignore[assignment]
     retry: RetryPolicy = None  # type: ignore[assignment]
     max_concurrency: int = 8
+    approval_timeout_s: float = 300.0
 
     def __post_init__(self) -> None:
         if self.limits is None:
@@ -44,12 +46,14 @@ class Orchestrator:
         config: OrchestratorConfig | None = None,
         *,
         on_span: Callable[[dict], None] | None = None,
+        gate: ApprovalGate | None = None,
     ) -> None:
         self.agents = agents
         self.store = store
         self.config = config or OrchestratorConfig()
         self._sem = asyncio.Semaphore(self.config.max_concurrency)
         self._on_span = on_span
+        self.gate = gate
 
     # ------------------------------------------------------------------
     async def run(self, task_id: str, subtasks: list[Subtask]) -> TaskRun:
@@ -101,6 +105,16 @@ class Orchestrator:
             started = time.monotonic()
 
             try:
+                if subtask.requires_approval:
+                    decision = await request_approval(
+                        self.gate,
+                        build_request(task_id, subtask),
+                        timeout_s=self.config.approval_timeout_s,
+                    )
+                    if not decision.approved:
+                        raise ApprovalDenied(
+                            f"审批未通过: {decision.reason}", code="APPROVAL_DENIED"
+                        )
                 result, attempts = await call_with_retry(
                     lambda: self._invoke(subtask, budget),
                     self.config.retry,

@@ -40,6 +40,8 @@ class Subtask:
     input: str
     required: bool = True
     role: str = "worker"
+    # 高危操作（写库、发消息、下单）必须为 True，执行前挂审批
+    requires_approval: bool = False
 
     def input_hash(self) -> str:
         raw = json.dumps(

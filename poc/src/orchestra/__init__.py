@@ -5,6 +5,16 @@
 """
 
 from .agents import Agent, AgentOutput, FakeAgent
+from .approval import (
+    ApprovalDenied,
+    ApprovalGate,
+    ApprovalRequest,
+    AutoApprove,
+    Decision,
+    DenyAll,
+    RecordingGate,
+    request_approval,
+)
 from .budget import Budget, BudgetLimits
 from .errors import (
     BudgetExceeded,
@@ -30,6 +40,14 @@ __all__ = [
     "Agent",
     "AgentOutput",
     "FakeAgent",
+    "ApprovalGate",
+    "ApprovalRequest",
+    "ApprovalDenied",
+    "AutoApprove",
+    "DenyAll",
+    "RecordingGate",
+    "Decision",
+    "request_approval",
     "Budget",
     "BudgetLimits",
     "OrchestrationError",
