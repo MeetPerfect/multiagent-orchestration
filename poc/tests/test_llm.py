@@ -143,5 +143,39 @@ class TestLLMAgent(unittest.IsolatedAsyncioTestCase):
             await agent.run(st, Budget())
 
 
+
+class TestMaxTokens(unittest.IsolatedAsyncioTestCase):
+    def make_agent(self, seen):
+        def transport(url, headers, payload, timeout):
+            seen["payload"] = json.loads(payload)
+            seen["calls"] = seen.get("calls", 0) + 1
+            return 200, ok_body(json.dumps({"summary": "s", "findings": []}), total_tokens=10)
+
+        client = OpenAICompatClient(api_key="sk-test", model="m", transport=transport)
+        return LLMAgent(role="r", client=client, system_prompt="sys", max_output_tokens=500)
+
+    async def test_max_tokens_capped_by_remaining_budget(self):
+        seen = {}
+        agent = self.make_agent(seen)
+        budget = Budget(BudgetLimits(tokens=300, seconds=5))
+        await agent.run(Subtask(id="s", kind=SubtaskKind.RESEARCH, input="x"), budget)
+        self.assertEqual(seen["payload"]["max_tokens"], 300)
+
+    async def test_max_tokens_uses_config_when_budget_is_larger(self):
+        seen = {}
+        agent = self.make_agent(seen)
+        budget = Budget(BudgetLimits(tokens=10_000, seconds=5))
+        await agent.run(Subtask(id="s", kind=SubtaskKind.RESEARCH, input="x"), budget)
+        self.assertEqual(seen["payload"]["max_tokens"], 500)
+
+    async def test_exhausted_budget_does_not_call_model(self):
+        seen = {}
+        agent = self.make_agent(seen)
+        budget = Budget(BudgetLimits(tokens=100, seconds=5))
+        budget.tokens_used = 100
+        with self.assertRaises(BudgetExceeded):
+            await agent.run(Subtask(id="s", kind=SubtaskKind.RESEARCH, input="x"), budget)
+        self.assertEqual(seen.get("calls", 0), 0)
+
 if __name__ == "__main__":
     unittest.main()
