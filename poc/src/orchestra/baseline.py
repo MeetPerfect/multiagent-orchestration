@@ -70,6 +70,14 @@ class SingleAgentRunner:
                     error_message=str(exc),
                     tokens=budget.tokens_used,
                 )
+            except Exception as exc:  # 单 agent 也必须有兜底，否则一条链炸全崩
+                r = SubtaskResult(
+                    subtask_id=st.id,
+                    status=Status.FAILED,
+                    error_code="UNEXPECTED",
+                    error_message=repr(exc),
+                    tokens=budget.tokens_used,
+                )
             results.append(r)
 
         run = TaskRun(

@@ -11,31 +11,40 @@ PYTHONPATH=src python3 -m orchestra.cli --runs 2          # 跑两次，第二�
 PYTHONPATH=src python3 -m orchestra.cli --db ./run.db    # 幂等库落盘，跨进程也生效
 PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与基线比对
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
-python3 -m unittest discover -s tests -v                 # 123 个用例
+python3 -m unittest discover -s tests -v                 # 127 个用例
 ```
 
 预期：CLI 第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
 
-## 回归回放：扇出 vs 单 agent
+## 回归回放：12 个样本
 
-`fixtures/regression.jsonl` 里放了 5 个样本：3 路并行检索、分片扫库、瞬时 503 重试、
-可选分支超时、参数错误。`python3 -m orchestra.replay` 会把同一批样本跑两遍——一遍扇出、
-一遍"一个大上下文串行"的朴素单 agent，然后按四项指标比对。
+`fixtures/regression.jsonl` 里 12 个样本，分四类：
 
-当前结果（`fixtures/baseline.json`）：
+| 类别 | 样本 | 期望的失败方式 |
+|---|---|---|
+| 正常扇出 | `research-3way`、`code-scan-mixed`、`approval-granted` | 全部 ok |
+| 瞬时故障 | `retry-503`（503×2 后成功）、`optional-hang`（可选分支超时） | ok / degraded |
+| 硬失败 | `bad-input`（参数错误不重试）、`approval-denied`、`approval-timeout`、`quota-reject` | failed + 指定错误码 |
+| 安全边界 | `credential-expired`、`credential-no-scope` | failed + `CREDENTIAL_EXPIRED` / `SCOPE_DENIED` |
+| 续跑 | `resume-interrupt`（崩一次，第二轮只补跑未完成分支） | ok 且 `resumed ≥ 2` |
 
-| 变体 | 成功率 | 覆盖率 | token | 墙钟 |
-|---|---|---|---|---|
-| 扇出-汇聚 | 100% | 100% | 3480 | 1394ms |
-| 单 agent（串行、无重试、无隔离） | 60% | 60% | 3542 | 2608ms |
+每个样本除了状态，还可以断言 `expect_error_codes` 与 `min_resumed`——只断言"失败了"不够，
+要断言"以正确的方式失败"，否则错误码被悄悄换成 `UNEXPECTED` 也发现不了。
 
-差距来自三处，不是"并行更快"这么简单：
+单 agent 变体不跑安全/配额/续跑这三类：它本来就没有这些能力，跑进去只会把
+"不具备能力"算成失败，污染对比口径。对比 token 时用 `common_subset`，只在两边都跑过的样本上比。
 
-- **故障隔离**：单 agent 一次 503 就整条链失败，可选分支挂死会拖死全部；扇出里这两个都是局部事件。
-- **上下文成本**：单 agent 每步都要背着前面全部上下文，串行越久越贵；扇出每支独立上下文。
-- **墙钟**：扇出等于最慢分支，串行是求和；本例里超时预算反过来让扇出多等了 1s，属于预期内的代价。
+当前基线（`fixtures/baseline.json`，假 agent）：
 
-回退判定阈值写死在 `regression.Thresholds`：token 涨幅 >10%、墙钟涨幅 >20%、成功率或覆盖率下降 >2pp 即报错退出（退出码 1），可直接挂 CI。
+| 变体 | 样本数 | 成功率 | 覆盖率 | token | 墙钟 |
+|---|---|---|---|---|---|
+| 扇出-汇聚 | 12 | 100% | 100% | 4220 | 1668ms |
+| 单 agent（串行、无重试、无隔离） | 5 | 60% | 60% | 3542 | 2128ms |
+
+共同样本上：token −1.8%、墙钟 −34.6%、覆盖率 +40%。差距来自故障隔离与上下文成本，
+不是"并行更快"这么简单。
+
+回退判定阈值写死在 `regression.Thresholds`：token 涨幅 >10%、墙钟涨幅 >20%、成功率或覆盖率下降 >2pp 即退出码 1，可直接挂 CI。
 
 ## 并发配额
 
@@ -159,8 +168,8 @@ src/orchestra/
   tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             123 个用例，覆盖下面判据
-fixtures/          regression.jsonl（用例）+ baseline.json（快照）
+tests/             127 个用例，覆盖下面判据
+fixtures/          regression.jsonl（12 个用例）+ baseline.json（快照）
 examples/          live_run.py（接真实模型，不在 CI 跑）
 ```
 

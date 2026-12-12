@@ -26,6 +26,15 @@ class Case:
     faults: dict[str, dict[str, Any]] = field(default_factory=dict)
     # {"seconds": 1.0} 覆盖默认预算，故障样本用更紧的墙钟
     limits: dict[str, float] = field(default_factory=dict)
+    # auto / deny / timeout，对应审批闸门的三类结果
+    gate: str = "none"
+    approval_timeout_s: float = 300.0
+    # {"max_inflight_per_tenant": 1, "max_subtasks_per_task": 2}
+    quota: dict[str, int] = field(default_factory=dict)
+    # 连续跑几轮，>1 时打开 checkpoint 验证续跑
+    runs: int = 1
+    min_resumed: int = 0
+    expect_error_codes: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Case":
@@ -39,6 +48,7 @@ class Case:
                     input=s["input"],
                     required=s.get("required", True),
                     role=s.get("role", "worker"),
+                    requires_approval=s.get("requires_approval", False),
                 )
                 for s in data["subtasks"]
             ],
@@ -47,6 +57,12 @@ class Case:
             description=data.get("description", ""),
             faults=data.get("faults", {}),
             limits=data.get("limits", {}),
+            gate=data.get("gate", "none"),
+            approval_timeout_s=data.get("approval_timeout_s", 300.0),
+            quota=data.get("quota", {}),
+            runs=data.get("runs", 1),
+            min_resumed=data.get("min_resumed", 0),
+            expect_error_codes=data.get("expect_error_codes", []),
         )
 
 
@@ -68,6 +84,8 @@ class CaseMetrics:
     tokens: int
     wall_ms: int
     failed_subtasks: int
+    resumed: int = 0
+    notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +96,8 @@ class CaseMetrics:
             "tokens": self.tokens,
             "wall_ms": self.wall_ms,
             "failed_subtasks": self.failed_subtasks,
+            "resumed": self.resumed,
+            "notes": self.notes,
         }
 
 
@@ -122,14 +142,28 @@ def score_case(case: Case, run: TaskRun) -> CaseMetrics:
     hit = sum(1 for kw in case.expect_keywords if kw in joined)
     coverage = hit / len(case.expect_keywords) if case.expect_keywords else 1.0
     failed = sum(1 for r in run.results if r.status not in (Status.OK, Status.DEGRADED))
+    resumed = sum(1 for r in run.results if r.resumed)
+    codes = {r.error_code for r in run.results if r.error_code}
+
+    notes: list[str] = []
+    if run.status.value != case.expect_status:
+        notes.append(f"状态 {run.status.value} != {case.expect_status}")
+    if resumed < case.min_resumed:
+        notes.append(f"续跑 {resumed} < {case.min_resumed}")
+    missing = [c for c in case.expect_error_codes if c not in codes]
+    if missing:
+        notes.append(f"缺少错误码 {missing}（实际 {sorted(codes)}）")
+
     return CaseMetrics(
         case_id=case.id,
-        ok=(run.status.value == case.expect_status),
+        ok=not notes,
         status=run.status.value,
         keyword_coverage=coverage,
         tokens=run.total_tokens,
         wall_ms=run.wall_ms,
         failed_subtasks=failed,
+        resumed=resumed,
+        notes=notes,
     )
 
 
@@ -172,6 +206,17 @@ def compare(
             f"墙钟上涨 {wall_growth:.1%}: {base_wall}ms → {current.total_wall_ms}ms"
         )
     return problems
+
+
+def common_subset(
+    a: SuiteMetrics, b: SuiteMetrics
+) -> tuple[SuiteMetrics, SuiteMetrics]:
+    """只保留两个变体都跑过的用例，避免"12 个 vs 5 个"这种不对等比较。"""
+    ids = {c.case_id for c in a.cases} & {c.case_id for c in b.cases}
+    return (
+        SuiteMetrics(a.variant, [c for c in a.cases if c.case_id in ids]),
+        SuiteMetrics(b.variant, [c for c in b.cases if c.case_id in ids]),
+    )
 
 
 def save_baseline(path: str | Path, metrics: SuiteMetrics) -> None:

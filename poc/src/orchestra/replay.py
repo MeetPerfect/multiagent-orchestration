@@ -10,18 +10,21 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from pathlib import Path
 
-from .agents import FakeAgent
+from .agents import AgentOutput, FakeAgent
+from .approval import AutoApprove, Decision, DenyAll, RecordingGate
 from .baseline import SingleAgentRunner
 from .budget import BudgetLimits
+from .checkpoint import SqliteCheckpointStore
+from .credentials import CredentialBroker
 from .idempotency import NullResultStore
-from .models import SubtaskKind
-from .orchestrator import Orchestrator, OrchestratorConfig
 from .merger import merge_results
-from .report import Dashboard, aggregate, render
+from .models import Status, SubtaskResult, TaskRun
+from .orchestrator import Orchestrator, OrchestratorConfig
+from .quota import QuotaConfig, QuotaExceeded, QuotaManager
 from .regression import (
     Case,
+    common_subset,
     SuiteMetrics,
     compare,
     load_baseline,
@@ -29,8 +32,9 @@ from .regression import (
     save_baseline,
     score_case,
 )
+from .report import aggregate, render
 from .retry import RetryPolicy
-from .tracing import SpanCollector
+from .tools import FunctionTool, ToolBox, ToolPolicy, ToolSpec
 
 AGENT_PROFILE = {
     # role: (tokens, latency, tool_calls)
@@ -40,90 +44,193 @@ AGENT_PROFILE = {
     "worker": (320, 0.10, 1),
 }
 
+PROBE_POLICY = ToolPolicy({"prober": {"search"}})
 
-def build_agents(extra: dict[str, FakeAgent] | None = None) -> dict[str, FakeAgent]:
-    agents = {
+
+async def _fake_tool(args):
+    return f"检索命中：{args.get('q', '')}"
+
+
+def build_registry() -> dict[str, FunctionTool]:
+    return {"search": FunctionTool(ToolSpec("search", scope="docs:read"), _fake_tool)}
+
+
+class ProbeAgent:
+    """专门用来打工具链路的 agent：正常 / 凭证过期 / scope 不足 / 无凭证。
+
+    它存在的意义是把安全边界也纳入回归——凭证过期不该是"上线才发现"的事。
+    """
+
+    def __init__(self, role: str = "prober", mode: str = "ok") -> None:
+        self.role = role
+        self.mode = mode
+
+    async def run(self, subtask, budget):  # type: ignore[no-untyped-def]
+        broker = CredentialBroker()
+        scopes = {"docs:read"} if self.mode != "no_scope" else {"calc"}
+        ttl = -1.0 if self.mode == "expired" else 600.0
+        cred = (
+            None
+            if self.mode == "no_credential"
+            else broker.issue(task_id="probe", role=self.role, scopes=scopes, ttl_s=ttl)
+        )
+        box = ToolBox(
+            role=self.role,
+            task_id="probe",
+            registry=build_registry(),
+            policy=PROBE_POLICY,
+            broker=broker,
+            credential=cred,  # type: ignore[arg-type]
+            budget=budget,
+        )
+        result = await box.call("search", {"q": subtask.input})
+        return AgentOutput(text=result.content, tokens=40, tool_calls=1)
+
+
+class SlowGate:
+    """审批迟迟不回，用来验证超时 fail-closed。"""
+
+    async def request(self, req):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(5)
+        return Decision(True, "too late")
+
+
+def build_agents(case: Case | None = None) -> dict:
+    agents: dict = {
         role: FakeAgent(role=role, tokens=t, latency_s=lat, tool_calls=tc)
         for role, (t, lat, tc) in AGENT_PROFILE.items()
     }
-    if extra:
-        agents.update(extra)
-    return agents
-
-
-def make_orchestrator(**overrides) -> Orchestrator:
-    limits = overrides.pop("limits", BudgetLimits(tokens=8_000, seconds=2.0, tool_calls=12))
-    return Orchestrator(
-        agents=overrides.pop("agents", build_agents()),
-        store=overrides.pop("store", NullResultStore()),
-        config=OrchestratorConfig(
-            limits=limits,
-            retry=RetryPolicy(max_attempts=3, initial_s=0.0, jitter=False),
-        ),
-    )
-
-
-async def run_suite(cases: list[Case], variant: str) -> tuple[SuiteMetrics, Dashboard]:
-    metrics = SuiteMetrics(variant=variant)
-    runs = []
-    reports = []
-    for case in cases:
-        agents = build_agents()
+    if case:
         for role, fault in case.faults.items():
+            if fault.get("mode"):
+                agents[role] = ProbeAgent(role=role, mode=fault["mode"])
+                continue
             base = agents.get(role) or FakeAgent(role=role)
             agents[role] = FakeAgent(
                 role=role,
                 tokens=base.tokens,
                 latency_s=base.latency_s,
                 tool_calls=base.tool_calls,
-                **fault,
+                **{k: v for k, v in fault.items() if k != "mode"},
             )
+    return agents
 
-        defaults = dict(tokens=8_000, seconds=2.0, tool_calls=12)
-        defaults.update(case.limits)
-        limits = BudgetLimits(**defaults)
 
-        if variant == "fanout":
-            orch = make_orchestrator(agents=agents, limits=limits)
+def build_gate(case: Case):
+    if case.gate == "auto":
+        return RecordingGate(AutoApprove())
+    if case.gate == "deny":
+        return RecordingGate(DenyAll())
+    if case.gate == "timeout":
+        return SlowGate()
+    return None
+
+
+def _case_limits(case: Case) -> BudgetLimits:
+    defaults = dict(tokens=8_000, seconds=2.0, tool_calls=12)
+    defaults.update(case.limits)
+    return BudgetLimits(**defaults)
+
+
+def make_orchestrator(*, case: Case, agents, checkpoints=None) -> Orchestrator:
+    quota = QuotaManager(QuotaConfig(**case.quota)) if case.quota else None
+    return Orchestrator(
+        agents=agents,
+        store=NullResultStore(),
+        config=OrchestratorConfig(
+            limits=_case_limits(case),
+            retry=RetryPolicy(max_attempts=3, initial_s=0.0, jitter=False),
+            approval_timeout_s=case.approval_timeout_s,
+        ),
+        gate=build_gate(case),
+        checkpoints=checkpoints,
+        quota=quota,
+    )
+
+
+def _quota_run(case: Case) -> TaskRun:
+    """配额拒绝是编排器直接抛的，这里补一个等价的失败结果供指标统计。"""
+    results = [
+        SubtaskResult(
+            subtask_id=st.id,
+            status=Status.FAILED,
+            error_code="QUOTA_EXCEEDED",
+            error_message="配额拒绝",
+        )
+        for st in case.subtasks
+    ]
+    return TaskRun(task_id=case.id, results=results, status=Status.FAILED)
+
+
+async def run_case_fanout(case: Case) -> TaskRun:
+    checkpoints = SqliteCheckpointStore() if case.runs > 1 else None
+    agents = build_agents(case)  # 跨轮复用，崩溃计数才能"只崩一次"
+    run: TaskRun | None = None
+    for _ in range(max(1, case.runs)):
+        orch = make_orchestrator(case=case, agents=agents, checkpoints=checkpoints)
+        try:
             run = await orch.run(case.id, case.subtasks)
-        else:
-            # 单 agent 变体把所有 role 的故障合并到同一个 agent 上：
-            # 一个上下文里遇到瞬时错误或挂死，整条链一起受影响
-            merged: dict[str, float] = {}
-            for fault in case.faults.values():
-                merged.update(fault)
-            base = build_agents()["worker"]
-            single = FakeAgent(
-                role="worker",
-                tokens=base.tokens,
-                latency_s=base.latency_s,
-                tool_calls=base.tool_calls,
-                **merged,
-            )
-            runner = SingleAgentRunner(
-                single,
-                context_overhead_tokens=120,
-                limits=BudgetLimits(
-                    tokens=defaults["tokens"],
-                    seconds=defaults["seconds"],
-                    tool_calls=defaults["tool_calls"],
-                ),
-            )
-            run = await runner.run(case.id, case.subtasks)
+        except QuotaExceeded:
+            return _quota_run(case)
+    assert run is not None
+    return run
+
+
+async def run_case_single(case: Case) -> TaskRun:
+    merged_faults: dict = {}
+    for fault in case.faults.values():
+        merged_faults.update({k: v for k, v in fault.items() if k != "mode"})
+    role = case.subtasks[0].role if case.subtasks else "worker"
+    base = FakeAgent(role=role)
+    single = FakeAgent(
+        role=role,
+        tokens=base.tokens,
+        latency_s=base.latency_s,
+        tool_calls=base.tool_calls,
+        **merged_faults,
+    )
+    runner = SingleAgentRunner(
+        single,
+        context_overhead_tokens=120,
+        limits=_case_limits(case),
+    )
+    return await runner.run(case.id, case.subtasks)
+
+
+async def run_suite(cases: list[Case], variant: str):
+    metrics = SuiteMetrics(variant=variant)
+    runs: list[TaskRun] = []
+    reports = []
+
+    for case in cases:
+        # 安全/配额/续跑样本只在扇出变体跑：单 agent 变体没有这些能力，
+        # 放进来只会把"不具备能力"算成失败，污染对比口径
+        if variant == "single" and case.scenario in {"security", "quota", "resume"}:
+            continue
+        run = (
+            await run_case_fanout(case)
+            if variant == "fanout"
+            else await run_case_single(case)
+        )
         metrics.cases.append(score_case(case, run))
         runs.append(run)
         reports.append(merge_results(case.id, run.results))
+
     return metrics, aggregate(runs, reports)
 
 
 def print_table(metrics: SuiteMetrics) -> None:
-    print(f"\n[{metrics.variant}] 成功率 {metrics.success_rate:.0%} · "
-          f"覆盖率 {metrics.avg_coverage:.0%} · token {metrics.total_tokens} · "
-          f"墙钟 {metrics.total_wall_ms}ms")
-    print(f"  {'case':<16}{'状态':<10}{'覆盖率':<8}{'token':<8}{'墙钟ms':<8}")
+    print(
+        f"\n[{metrics.variant}] 成功率 {metrics.success_rate:.0%} · "
+        f"覆盖率 {metrics.avg_coverage:.0%} · token {metrics.total_tokens} · "
+        f"墙钟 {metrics.total_wall_ms}ms"
+    )
+    print(f"  {'case':<20}{'状态':<10}{'覆盖率':<8}{'token':<8}{'墙钟ms':<8}")
     for c in metrics.cases:
-        print(f"  {c.case_id:<16}{c.status:<10}{c.keyword_coverage:<8.0%}"
-              f"{c.tokens:<8}{c.wall_ms:<8}")
+        print(
+            f"  {c.case_id:<20}{c.status:<10}{c.keyword_coverage:<8.0%}"
+            f"{c.tokens:<8}{c.wall_ms:<8}"
+        )
 
 
 async def main() -> int:
@@ -132,7 +239,7 @@ async def main() -> int:
     parser.add_argument("--baseline", default="fixtures/baseline.json")
     parser.add_argument("--variant", choices=["fanout", "single", "both"], default="both")
     parser.add_argument("--update-baseline", action="store_true")
-    parser.add_argument("--trace-out", default="")
+    parser.add_argument("--verbose", action="store_true", help="打印未达标用例的原因")
     args = parser.parse_args()
 
     cases = load_cases(args.fixtures)
@@ -143,16 +250,22 @@ async def main() -> int:
         m, dash = await run_suite(cases, v)
         print_table(m)
         print(f"  → {render(dash)}")
+        if args.verbose:
+            for c in m.cases:
+                if not c.ok:
+                    print(f"  ! {c.case_id}: {c.notes}")
         results[v] = m
 
-    # 扇出 vs 单 agent 的直接对比
     if len(results) == 2:
-        f, s = results["fanout"], results["single"]
+        # 只在两边都跑过的用例上比，安全/配额/续跑样本单 agent 变体不参与
+        f, s = common_subset(results["fanout"], results["single"])
         token_delta = (f.total_tokens - s.total_tokens) / (s.total_tokens or 1)
         wall_delta = (f.total_wall_ms - s.total_wall_ms) / (s.total_wall_ms or 1)
         print("\n=== 扇出相对单 agent ===")
-        print(f"  token {token_delta:+.1%} · 墙钟 {wall_delta:+.1%} · "
-              f"覆盖率 {f.avg_coverage - s.avg_coverage:+.0%}")
+        print(
+            f"  token {token_delta:+.1%} · 墙钟 {wall_delta:+.1%} · "
+            f"覆盖率 {f.avg_coverage - s.avg_coverage:+.0%}"
+        )
 
     current = results["fanout"]
     if args.update_baseline:

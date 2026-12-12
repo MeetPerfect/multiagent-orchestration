@@ -2,8 +2,8 @@
   "variant": "fanout",
   "success_rate": 1.0,
   "avg_coverage": 1.0,
-  "total_tokens": 3480,
-  "total_wall_ms": 1394,
+  "total_tokens": 4220,
+  "total_wall_ms": 1673,
   "cases": [
     {
       "case_id": "research-3way",
@@ -12,7 +12,9 @@
       "keyword_coverage": 1.0,
       "tokens": 1260,
       "wall_ms": 121,
-      "failed_subtasks": 0
+      "failed_subtasks": 0,
+      "resumed": 0,
+      "notes": []
     },
     {
       "case_id": "code-scan-mixed",
@@ -21,7 +23,9 @@
       "keyword_coverage": 1.0,
       "tokens": 1380,
       "wall_ms": 151,
-      "failed_subtasks": 0
+      "failed_subtasks": 0,
+      "resumed": 0,
+      "notes": []
     },
     {
       "case_id": "retry-503",
@@ -29,8 +33,10 @@
       "status": "ok",
       "keyword_coverage": 1.0,
       "tokens": 420,
-      "wall_ms": 121,
-      "failed_subtasks": 0
+      "wall_ms": 124,
+      "failed_subtasks": 0,
+      "resumed": 0,
+      "notes": []
     },
     {
       "case_id": "optional-hang",
@@ -39,7 +45,9 @@
       "keyword_coverage": 1.0,
       "tokens": 420,
       "wall_ms": 1001,
-      "failed_subtasks": 1
+      "failed_subtasks": 1,
+      "resumed": 0,
+      "notes": []
     },
     {
       "case_id": "bad-input",
@@ -48,7 +56,86 @@
       "keyword_coverage": 1.0,
       "tokens": 0,
       "wall_ms": 0,
-      "failed_subtasks": 1
+      "failed_subtasks": 1,
+      "resumed": 0,
+      "notes": []
+    },
+    {
+      "case_id": "credential-expired",
+      "ok": true,
+      "status": "failed",
+      "keyword_coverage": 1.0,
+      "tokens": 0,
+      "wall_ms": 3,
+      "failed_subtasks": 1,
+      "resumed": 0,
+      "notes": []
+    },
+    {
+      "case_id": "credential-no-scope",
+      "ok": true,
+      "status": "failed",
+      "keyword_coverage": 1.0,
+      "tokens": 0,
+      "wall_ms": 0,
+      "failed_subtasks": 1,
+      "resumed": 0,
+      "notes": []
+    },
+    {
+      "case_id": "approval-denied",
+      "ok": true,
+      "status": "failed",
+      "keyword_coverage": 1.0,
+      "tokens": 0,
+      "wall_ms": 0,
+      "failed_subtasks": 1,
+      "resumed": 0,
+      "notes": []
+    },
+    {
+      "case_id": "approval-timeout",
+      "ok": true,
+      "status": "failed",
+      "keyword_coverage": 1.0,
+      "tokens": 0,
+      "wall_ms": 51,
+      "failed_subtasks": 1,
+      "resumed": 0,
+      "notes": []
+    },
+    {
+      "case_id": "approval-granted",
+      "ok": true,
+      "status": "ok",
+      "keyword_coverage": 1.0,
+      "tokens": 320,
+      "wall_ms": 101,
+      "failed_subtasks": 0,
+      "resumed": 0,
+      "notes": []
+    },
+    {
+      "case_id": "quota-reject",
+      "ok": true,
+      "status": "failed",
+      "keyword_coverage": 1.0,
+      "tokens": 0,
+      "wall_ms": 0,
+      "failed_subtasks": 3,
+      "resumed": 0,
+      "notes": []
+    },
+    {
+      "case_id": "resume-interrupt",
+      "ok": true,
+      "status": "ok",
+      "keyword_coverage": 1.0,
+      "tokens": 420,
+      "wall_ms": 121,
+      "failed_subtasks": 0,
+      "resumed": 2,
+      "notes": []
     }
   ]
 }

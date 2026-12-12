@@ -15,6 +15,7 @@ from orchestra.baseline import SingleAgentRunner
 from orchestra.models import Status, Subtask, SubtaskKind, SubtaskResult, TaskRun
 from orchestra.regression import (
     Case,
+    common_subset,
     CaseMetrics,
     SuiteMetrics,
     Thresholds,
@@ -68,6 +69,36 @@ class TestScoring(unittest.TestCase):
         self.assertEqual(m.failed_subtasks, 1)
 
 
+class TestExpectations(unittest.TestCase):
+    def test_resumed_shortfall_flagged(self):
+        case = Case(id="r", scenario="resume", subtasks=[], min_resumed=2)
+        m = score_case(case, run_with("x"))
+        self.assertFalse(m.ok)
+        self.assertTrue(any("续跑" in n for n in m.notes))
+
+    def test_missing_error_code_flagged(self):
+        case = Case(
+            id="c", scenario="security", subtasks=[], expect_error_codes=["CREDENTIAL_EXPIRED"]
+        )
+        m = score_case(case, run_with("x"))
+        self.assertFalse(m.ok)
+        self.assertTrue(any("CREDENTIAL_EXPIRED" in n for n in m.notes))
+
+    def test_error_code_present_passes(self):
+        case = Case(
+            id="c",
+            scenario="security",
+            subtasks=[],
+            expect_status="failed",
+            expect_error_codes=["SCOPE_DENIED"],
+        )
+        run = run_with("x", status=Status.FAILED)
+        run.results[0].status = Status.FAILED
+        run.results[0].error_code = "SCOPE_DENIED"
+        m = score_case(case, run)
+        self.assertTrue(m.ok, m.notes)
+
+
 class TestCompare(unittest.TestCase):
     def setUp(self):
         self.case = CaseMetrics("c1", True, "ok", 1.0, 1000, 1000, 0)
@@ -110,15 +141,30 @@ class TestCompare(unittest.TestCase):
 class TestFixtures(unittest.TestCase):
     def test_load_repo_fixtures(self):
         cases = load_cases(ROOT / "fixtures" / "regression.jsonl")
-        self.assertGreaterEqual(len(cases), 4)
+        self.assertGreaterEqual(len(cases), 12)
         ids = {c.id for c in cases}
         self.assertIn("research-3way", ids)
         self.assertIn("bad-input", ids)
+        self.assertIn("resume-interrupt", ids)
+        self.assertIn("approval-timeout", ids)
 
     def test_faults_parsed(self):
         cases = {c.id: c for c in load_cases(ROOT / "fixtures" / "regression.jsonl")}
         self.assertEqual(cases["retry-503"].faults["researcher"]["fail_times"], 2)
         self.assertEqual(cases["optional-hang"].limits["seconds"], 1.0)
+
+    def test_common_subset(self):
+        a = SuiteMetrics(
+            "fanout",
+            [
+                CaseMetrics("x", True, "ok", 1.0, 100, 10, 0),
+                CaseMetrics("y", True, "ok", 1.0, 200, 20, 0),
+            ],
+        )
+        b = SuiteMetrics("single", [CaseMetrics("x", True, "ok", 1.0, 300, 30, 0)])
+        fa, fb = common_subset(a, b)
+        self.assertEqual([c.case_id for c in fa.cases], ["x"])
+        self.assertEqual([c.case_id for c in fb.cases], ["x"])
 
     def test_baseline_roundtrip(self):
         import tempfile

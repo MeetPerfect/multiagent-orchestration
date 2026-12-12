@@ -44,15 +44,25 @@ class FakeAgent:
     tokens: int = 320
     tool_calls: int = 1
     fail_times: int = 0
+    crash_times: int = 0
     fatal: bool = False
     hang_s: float = 0.0
     claims: dict[str, str] = field(default_factory=dict)
     confidence: float = 1.0
     _seen: dict[str, int] = field(default_factory=dict)
+    _crashes_left: int | None = None
 
     async def run(self, subtask: Subtask, budget: Budget) -> AgentOutput:
         if self.fatal:
             raise FatalError("输入校验失败", code="INVALID_INPUT")
+
+        # 崩溃按"整个 agent 实例"计一次：模拟进程崩在某个分支上，
+        # 而不是每个分支都崩一次（后者会让续跑用例永远没有已完成分支）
+        if self._crashes_left is None:
+            self._crashes_left = self.crash_times
+        if self._crashes_left > 0:
+            self._crashes_left -= 1
+            raise RuntimeError("模拟进程崩溃")
 
         seen = self._seen.get(subtask.id, 0)
         if seen < self.fail_times:
