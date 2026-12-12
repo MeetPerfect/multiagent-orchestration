@@ -11,7 +11,7 @@ PYTHONPATH=src python3 -m orchestra.cli --runs 2          # 跑两次，第二�
 PYTHONPATH=src python3 -m orchestra.cli --db ./run.db    # 幂等库落盘，跨进程也生效
 PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与基线比对
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
-python3 -m unittest discover -s tests -v                 # 49 个用例
+python3 -m unittest discover -s tests -v                 # 63 个用例
 ```
 
 预期：CLI 第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
@@ -49,6 +49,23 @@ python3 -m unittest discover -s tests -v                 # 49 个用例
 
 `python3 -m orchestra.cli` 的 `=== merge ===` 段可以直接看到 3:1 的多数票裁决结果。
 
+## 接真实模型
+
+`orchestra.llm` 提供了一个零依赖的 OpenAI 兼容客户端和 `LLMAgent`，接模型只换这一层：
+
+```python
+client = OpenAICompatClient(api_key=..., model="gpt-4o-mini", base_url=...)
+agents = {"researcher": LLMAgent(role="researcher", client=client, system_prompt=SYSTEM)}
+```
+
+三个约定：
+
+- 模型输出 JSON `{"summary", "findings": [{"key","value","confidence"}]}`；解析失败退化成纯文本 summary，不因格式问题整支失败
+- `usage.total_tokens` 回填到预算账本，预算照旧生效
+- HTTP 429/5xx/408 归可重试，400/401/403/404 归致命错误——鉴权失败不会被重试三次
+
+完整示例见 `examples/live_run.py`。
+
 ## 目录
 
 ```
@@ -61,11 +78,13 @@ src/orchestra/
   merger.py        结构化结论归并、置信度加权多数票、平票标记未裁决
   baseline.py      单 agent 串行基线，带上下文累积成本
   regression.py    fixtures 回放、四项指标、基线快照与回退判定
+  llm.py           OpenAI 兼容客户端 + LLMAgent，HTTP 错误映射到可重试/致命
   tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             49 个用例，覆盖下面判据
+tests/             63 个用例，覆盖下面判据
 fixtures/          regression.jsonl（用例）+ baseline.json（快照）
+examples/          live_run.py（接真实模型，不在 CI 跑）
 ```
 
 ## 已通过的判据
