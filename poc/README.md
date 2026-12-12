@@ -84,7 +84,7 @@ run = await orch.run(task_id, subtasks)   # 崩溃后同 task_id 再跑一次即
 
 和幂等库的分工别混：
 
-- 幂等库按**子任务输入**缓存，防重复副作用，换个 task_id 也会命中
+- 幂等库按**子任务输入**缓存，防重复副作用；键里带 task_id，换个 task_id 不会命中
 - checkpoint 按 **task_id** 记录编排进度，进程崩了接着跑，不依赖缓存
 
 续跑分支标记 `resumed=True`，**不计入总 token**（没有真实消耗）；失败分支不写进已完成集合，所以下次仍会重跑。
@@ -200,7 +200,7 @@ examples/          live_run.py（接真实模型，不在 CI 跑）
 
 ## 未做（下一步）
 
-- 真实模型接入 + token 从 usage 回填
-- 单 agent 基线对比、离线回归集回放
-- 结果冲突裁决（多分支结论不一致时的仲裁策略）
-- OTel Collector 实际导出与看板
+- 选定真实场景（代码库分片排查 / 多源资料检索成稿），回归集换成真实样本
+- 接真实模型跑出真实基线数据，替代 FakeAgent 数字
+- OTel Collector 实际导出与看板联调
+- 模型输出进下游 sink（HTML/SQL/shell）的转义与参数化
