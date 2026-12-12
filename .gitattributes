@@ -1,0 +1,6 @@
+# 统一 UTF-8、LF，避免中文文件名与内容在跨平台下乱码
+* text=auto eol=lf
+*.md text working-tree-encoding=UTF-8
+*.py text working-tree-encoding=UTF-8
+*.jsonl text working-tree-encoding=UTF-8
+*.db binary
