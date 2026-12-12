@@ -52,7 +52,8 @@ class Subtask:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
     def idempotency_key(self, task_id: str) -> str:
-        return f"{task_id}:{self.kind.value}:{self.input_hash()}"
+        # 带上 role：同 kind 同输入、不同角色是两个不同的子任务，不能串缓存
+        return f"{task_id}:{self.role}:{self.kind.value}:{self.input_hash()}"
 
 
 @dataclass

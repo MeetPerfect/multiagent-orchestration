@@ -148,5 +148,44 @@ class TestFailureModes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.results[0].error_code, "BUDGET_TOOL_CALLS")
 
 
+
+class TestIdempotencyRoleAndFailSpan(unittest.IsolatedAsyncioTestCase):
+    async def test_same_input_different_role_does_not_share_cache(self):
+        from orchestra.agents import FakeAgent
+        from orchestra.idempotency import SqliteResultStore
+        from orchestra.models import Subtask, SubtaskKind
+        from orchestra.orchestrator import Orchestrator, OrchestratorConfig
+
+        agents = {
+            "researcher": FakeAgent(role="researcher", latency_s=0),
+            "reviewer": FakeAgent(role="reviewer", latency_s=0),
+        }
+        orch = Orchestrator(agents, SqliteResultStore(), OrchestratorConfig())
+        sts = [
+            Subtask(id="s1", kind=SubtaskKind.RESEARCH, input="同一个问题", role="researcher"),
+            Subtask(id="s2", kind=SubtaskKind.RESEARCH, input="同一个问题", role="reviewer"),
+        ]
+        run = await orch.run("t", sts)
+        self.assertEqual([r.subtask_id for r in run.results], ["s1", "s2"])
+        self.assertFalse(any(r.from_cache for r in run.results))
+
+    async def test_fail_span_carries_task_id(self):
+        from orchestra.agents import FakeAgent
+        from orchestra.idempotency import NullResultStore
+        from orchestra.models import Subtask, SubtaskKind
+        from orchestra.orchestrator import Orchestrator, OrchestratorConfig
+
+        events = []
+        orch = Orchestrator(
+            {"worker": FakeAgent(role="worker", latency_s=0, fatal=True)},
+            NullResultStore(),
+            OrchestratorConfig(),
+            on_span=events.append,
+        )
+        await orch.run("task-42", [Subtask(id="s1", kind=SubtaskKind.RESEARCH, input="x")])
+        fails = [e for e in events if e["event"] == "subtask_fail"]
+        self.assertEqual(len(fails), 1)
+        self.assertEqual(fails[0]["task_id"], "task-42")
+
 if __name__ == "__main__":
     unittest.main()

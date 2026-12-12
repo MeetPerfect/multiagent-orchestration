@@ -131,6 +131,8 @@ class Orchestrator:
             cached = self.store.get(key)
             if cached is not None:
                 cached.status = Status.OK
+                # 缓存里存的是首次执行的 subtask_id，命中时修正为当前子任务
+                cached.subtask_id = subtask.id
                 self._emit("cache_hit", task_id, subtask, cached)
                 return cached
 
@@ -154,6 +156,7 @@ class Orchestrator:
                 )
             except asyncio.TimeoutError:
                 return self._fail(
+                    task_id,
                     subtask,
                     Status.TIMEOUT,
                     BudgetExceeded("子任务执行超时", code="BUDGET_WALL_TIME"),
@@ -161,13 +164,14 @@ class Orchestrator:
                     budget,
                 )
             except BudgetExceeded as exc:
-                return self._fail(subtask, Status.TIMEOUT, exc, started, budget)
+                return self._fail(task_id, subtask, Status.TIMEOUT, exc, started, budget)
             except OrchestrationError as exc:
-                return self._fail(subtask, Status.FAILED, exc, started, budget)
+                return self._fail(task_id, subtask, Status.FAILED, exc, started, budget)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # 编程错误，不重试
                 return self._fail(
+                    task_id,
                     subtask,
                     Status.FAILED,
                     OrchestrationError(f"未预期异常: {exc!r}", code="UNEXPECTED"),
@@ -211,6 +215,7 @@ class Orchestrator:
     # ------------------------------------------------------------------
     def _fail(
         self,
+        task_id: str,
         subtask: Subtask,
         status: Status,
         exc: OrchestrationError,
@@ -226,7 +231,7 @@ class Orchestrator:
             tool_calls=budget.tool_calls_used,
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
-        self._emit("subtask_fail", "", subtask, result)
+        self._emit("subtask_fail", task_id, subtask, result)
         return result
 
     def _emit(self, event: str, task_id: str, subtask: Subtask, result: SubtaskResult) -> None:
