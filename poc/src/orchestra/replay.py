@@ -18,6 +18,8 @@ from .budget import BudgetLimits
 from .idempotency import NullResultStore
 from .models import SubtaskKind
 from .orchestrator import Orchestrator, OrchestratorConfig
+from .merger import merge_results
+from .report import Dashboard, aggregate, render
 from .regression import (
     Case,
     SuiteMetrics,
@@ -61,8 +63,10 @@ def make_orchestrator(**overrides) -> Orchestrator:
     )
 
 
-async def run_suite(cases: list[Case], variant: str) -> SuiteMetrics:
+async def run_suite(cases: list[Case], variant: str) -> tuple[SuiteMetrics, Dashboard]:
     metrics = SuiteMetrics(variant=variant)
+    runs = []
+    reports = []
     for case in cases:
         agents = build_agents()
         for role, fault in case.faults.items():
@@ -107,7 +111,9 @@ async def run_suite(cases: list[Case], variant: str) -> SuiteMetrics:
             )
             run = await runner.run(case.id, case.subtasks)
         metrics.cases.append(score_case(case, run))
-    return metrics
+        runs.append(run)
+        reports.append(merge_results(case.id, run.results))
+    return metrics, aggregate(runs, reports)
 
 
 def print_table(metrics: SuiteMetrics) -> None:
@@ -134,8 +140,9 @@ async def main() -> int:
 
     results = {}
     for v in variants:
-        m = await run_suite(cases, v)
+        m, dash = await run_suite(cases, v)
         print_table(m)
+        print(f"  → {render(dash)}")
         results[v] = m
 
     # 扇出 vs 单 agent 的直接对比

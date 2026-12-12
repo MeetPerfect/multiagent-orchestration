@@ -11,7 +11,7 @@ PYTHONPATH=src python3 -m orchestra.cli --runs 2          # 跑两次，第二�
 PYTHONPATH=src python3 -m orchestra.cli --db ./run.db    # 幂等库落盘，跨进程也生效
 PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与基线比对
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
-python3 -m unittest discover -s tests -v                 # 63 个用例
+python3 -m unittest discover -s tests -v                 # 75 个用例
 ```
 
 预期：CLI 第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
@@ -36,6 +36,19 @@ python3 -m unittest discover -s tests -v                 # 63 个用例
 - **墙钟**：扇出等于最慢分支，串行是求和；本例里超时预算反过来让扇出多等了 1s，属于预期内的代价。
 
 回退判定阈值写死在 `regression.Thresholds`：token 涨幅 >10%、墙钟涨幅 >20%、成功率或覆盖率下降 >2pp 即报错退出（退出码 1），可直接挂 CI。
+
+## 看板指标
+
+回放结束时每个变体会打一行汇总，用来判断"这次改动是不是把可靠性或成本搞坏了"：
+
+```
+runs=5 subtasks=10 失败率=20.0% 降级率=20.0% 冲突率=0.0%(未裁决 0%)
+单任务成本=696.0 token 墙钟 p50/p95=120/1001ms
+```
+
+- 失败率算的是子任务级，降级率算的是任务级——两者混在一起会掩盖“整体降级但局部全成功”的情况
+- 分位用最近秩法（`math.ceil`），样本少时不会被插值平滑掉长尾
+- 冲突率来自 `merge_results` 的 `conflicts`，未裁决率单独列——它才是真正要人工介入的部分
 
 ## 归并与冲突裁决
 
@@ -78,11 +91,12 @@ src/orchestra/
   merger.py        结构化结论归并、置信度加权多数票、平票标记未裁决
   baseline.py      单 agent 串行基线，带上下文累积成本
   regression.py    fixtures 回放、四项指标、基线快照与回退判定
+  report.py        看板汇总：失败率、降级率、冲突率、单任务成本、p50/p95 墙钟
   llm.py           OpenAI 兼容客户端 + LLMAgent，HTTP 错误映射到可重试/致命
   tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             63 个用例，覆盖下面判据
+tests/             75 个用例，覆盖下面判据
 fixtures/          regression.jsonl（用例）+ baseline.json（快照）
 examples/          live_run.py（接真实模型，不在 CI 跑）
 ```
