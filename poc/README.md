@@ -9,10 +9,33 @@
 cd poc
 PYTHONPATH=src python3 -m orchestra.cli --runs 2          # 跑两次，第二次应全部命中缓存
 PYTHONPATH=src python3 -m orchestra.cli --db ./run.db    # 幂等库落盘，跨进程也生效
-python3 -m unittest discover -s tests -v                 # 23 个用例
+PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与基线比对
+PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
+python3 -m unittest discover -s tests -v                 # 39 个用例
 ```
 
-预期：第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
+预期：CLI 第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
+
+## 回归回放：扇出 vs 单 agent
+
+`fixtures/regression.jsonl` 里放了 5 个样本：3 路并行检索、分片扫库、瞬时 503 重试、
+可选分支超时、参数错误。`python3 -m orchestra.replay` 会把同一批样本跑两遍——一遍扇出、
+一遍"一个大上下文串行"的朴素单 agent，然后按四项指标比对。
+
+当前结果（`fixtures/baseline.json`）：
+
+| 变体 | 成功率 | 覆盖率 | token | 墙钟 |
+|---|---|---|---|---|
+| 扇出-汇聚 | 100% | 100% | 3480 | 1394ms |
+| 单 agent（串行、无重试、无隔离） | 60% | 60% | 3542 | 2608ms |
+
+差距来自三处，不是"并行更快"这么简单：
+
+- **故障隔离**：单 agent 一次 503 就整条链失败，可选分支挂死会拖死全部；扇出里这两个都是局部事件。
+- **上下文成本**：单 agent 每步都要背着前面全部上下文，串行越久越贵；扇出每支独立上下文。
+- **墙钟**：扇出等于最慢分支，串行是求和；本例里超时预算反过来让扇出多等了 1s，属于预期内的代价。
+
+回退判定阈值写死在 `regression.Thresholds`：token 涨幅 >10%、墙钟涨幅 >20%、成功率或覆盖率下降 >2pp 即报错退出（退出码 1），可直接挂 CI。
 
 ## 目录
 
@@ -23,8 +46,13 @@ src/orchestra/
   idempotency.py   幂等键 {task_id}:{subtask_type}:{input_hash} + SQLite 主键去重
   retry.py         仅可重试错误退避（Temporal 默认：系数 2.0、上限 100×initial）
   agents.py        子 agent 协议 + 可注入故障的 FakeAgent
+  baseline.py      单 agent 串行基线，带上下文累积成本
+  regression.py    fixtures 回放、四项指标、基线快照与回退判定
   tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
-tests/             23 个用例，覆盖下面四条判据
+  cli.py           单次演示
+  replay.py        回归回放 CLI
+tests/             39 个用例，覆盖下面判据
+fixtures/          regression.jsonl（用例）+ baseline.json（快照）
 ```
 
 ## 已通过的判据
@@ -37,6 +65,8 @@ tests/             23 个用例，覆盖下面四条判据
 | 必选失败整体失败 / 可选失败降级 | `test_required_failure_fails_whole_task` / `test_optional_failure_degrades` |
 | 参数类错误不重试，瞬时错误按 1s→2s→4s 退避 | `test_fatal_not_retried` / `test_backoff_schedule_matches_temporal_defaults` |
 | 扇出墙钟 ≈ 最慢分支，不是求和 | `test_fanout_wall_time_is_slowest_not_sum` |
+| 单 agent 上下文累积会推高 token | `test_context_overhead_accumulates` |
+| token/墙钟/成功率回退能被检出 | `TestCompare` 系列 |
 
 ## 设计取舍
 

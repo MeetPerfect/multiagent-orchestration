@@ -1,0 +1,166 @@
+"""回归指标与单 agent 基线的测试。"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from orchestra.agents import FakeAgent
+from orchestra.budget import BudgetLimits
+from orchestra.baseline import SingleAgentRunner
+from orchestra.models import Status, Subtask, SubtaskKind, SubtaskResult, TaskRun
+from orchestra.regression import (
+    Case,
+    CaseMetrics,
+    SuiteMetrics,
+    Thresholds,
+    compare,
+    load_cases,
+    load_baseline,
+    score_case,
+    save_baseline,
+)
+
+
+def run_with(*summaries: str, status: Status = Status.OK) -> TaskRun:
+    return TaskRun(
+        task_id="t",
+        results=[
+            SubtaskResult(subtask_id=f"s{i}", status=status, summary=s, tokens=100)
+            for i, s in enumerate(summaries)
+        ],
+        status=status,
+        total_tokens=100 * len(summaries),
+        wall_ms=200 * len(summaries),
+    )
+
+
+class TestScoring(unittest.TestCase):
+    def test_full_coverage(self):
+        case = Case(
+            id="c1",
+            scenario="fanout",
+            subtasks=[],
+            expect_keywords=["拓扑", "框架"],
+        )
+        m = score_case(case, run_with("拓扑范式与框架对比"))
+        self.assertEqual(m.keyword_coverage, 1.0)
+        self.assertTrue(m.ok)
+
+    def test_partial_coverage(self):
+        case = Case(id="c1", scenario="fanout", subtasks=[], expect_keywords=["拓扑", "框架"])
+        m = score_case(case, run_with("只提到拓扑"))
+        self.assertEqual(m.keyword_coverage, 0.5)
+
+    def test_status_mismatch_marks_not_ok(self):
+        case = Case(id="c1", scenario="fault", subtasks=[], expect_status="degraded")
+        m = score_case(case, run_with("x", status=Status.OK))
+        self.assertFalse(m.ok)
+        self.assertEqual(m.status, "ok")
+
+    def test_failed_subtasks_counted(self):
+        case = Case(id="c1", scenario="fanout", subtasks=[])
+        m = score_case(case, run_with("x", status=Status.FAILED))
+        self.assertEqual(m.failed_subtasks, 1)
+
+
+class TestCompare(unittest.TestCase):
+    def setUp(self):
+        self.case = CaseMetrics("c1", True, "ok", 1.0, 1000, 1000, 0)
+        self.base = SuiteMetrics("fanout", [self.case]).to_dict()
+
+    def test_no_regression(self):
+        current = SuiteMetrics("fanout", [self.case])
+        self.assertEqual(compare(current, self.base), [])
+
+    def test_token_growth_detected(self):
+        worse = CaseMetrics("c1", True, "ok", 1.0, 1200, 1000, 0)
+        current = SuiteMetrics("fanout", [worse])
+        problems = compare(current, self.base)
+        self.assertTrue(any("token 成本上涨" in p for p in problems))
+
+    def test_success_drop_detected(self):
+        worse = CaseMetrics("c1", False, "failed", 0.5, 900, 900, 1)
+        current = SuiteMetrics("fanout", [worse])
+        problems = compare(current, self.base)
+        self.assertTrue(any("成功率回退" in p for p in problems))
+
+    def test_coverage_drop_detected(self):
+        worse = CaseMetrics("c1", True, "ok", 0.7, 1000, 1000, 0)
+        current = SuiteMetrics("fanout", [worse])
+        problems = compare(current, self.base)
+        self.assertTrue(any("覆盖率回退" in p for p in problems))
+
+    def test_custom_thresholds_relax(self):
+        worse = CaseMetrics("c1", True, "ok", 1.0, 1200, 1000, 0)
+        current = SuiteMetrics("fanout", [worse])
+        relaxed = Thresholds(max_token_growth=0.5)
+        self.assertEqual(compare(current, self.base, relaxed), [])
+
+    def test_wall_growth_detected(self):
+        worse = CaseMetrics("c1", True, "ok", 1.0, 1000, 1500, 0)
+        problems = compare(SuiteMetrics("fanout", [worse]), self.base)
+        self.assertTrue(any("墙钟上涨" in p for p in problems))
+
+
+class TestFixtures(unittest.TestCase):
+    def test_load_repo_fixtures(self):
+        cases = load_cases(ROOT / "fixtures" / "regression.jsonl")
+        self.assertGreaterEqual(len(cases), 4)
+        ids = {c.id for c in cases}
+        self.assertIn("research-3way", ids)
+        self.assertIn("bad-input", ids)
+
+    def test_faults_parsed(self):
+        cases = {c.id: c for c in load_cases(ROOT / "fixtures" / "regression.jsonl")}
+        self.assertEqual(cases["retry-503"].faults["researcher"]["fail_times"], 2)
+        self.assertEqual(cases["optional-hang"].limits["seconds"], 1.0)
+
+    def test_baseline_roundtrip(self):
+        import tempfile
+
+        m = SuiteMetrics("fanout", [CaseMetrics("c1", True, "ok", 1.0, 10, 20, 0)])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "b.json"
+            save_baseline(p, m)
+            loaded = load_baseline(p)
+        self.assertEqual(loaded["total_tokens"], 10)
+        self.assertEqual(loaded["success_rate"], 1.0)
+
+    def test_missing_baseline_returns_none(self):
+        self.assertIsNone(load_baseline(ROOT / "fixtures" / "nope.json"))
+
+
+class TestSingleAgentBaseline(unittest.IsolatedAsyncioTestCase):
+    def sts(self, n=3):
+        return [
+            Subtask(id=f"s{i}", kind=SubtaskKind.RESEARCH, input=f"q{i}")
+            for i in range(n)
+        ]
+
+    async def test_context_overhead_accumulates(self):
+        no_overhead = SingleAgentRunner(FakeAgent(tokens=100, latency_s=0))
+        with_overhead = SingleAgentRunner(
+            FakeAgent(tokens=100, latency_s=0), context_overhead_tokens=80
+        )
+        a = await no_overhead.run("t", self.sts(3))
+        b = await with_overhead.run("t", self.sts(3))
+        self.assertLess(a.total_tokens, b.total_tokens)
+        # 串行：墙钟应接近各步之和
+        self.assertEqual(len(a.results), 3)
+
+    async def test_hang_marks_timeout(self):
+        runner = SingleAgentRunner(
+            FakeAgent(hang_s=2.0), limits=BudgetLimits(seconds=0.2, tokens=10_000)
+        )
+        run = await runner.run("t", self.sts(2))
+        self.assertEqual(run.status, Status.FAILED)
+        self.assertEqual(run.results[0].status, Status.TIMEOUT)
+
+
+if __name__ == "__main__":
+    unittest.main()
