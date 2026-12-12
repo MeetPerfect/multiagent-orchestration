@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from .agents import AgentOutput
 from .budget import Budget
-from .errors import FatalError, RetryableError
+from .errors import BudgetExceeded, FatalError, RetryableError
 from .models import Subtask
 
 Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
@@ -63,12 +63,15 @@ class OpenAICompatClient:
         *,
         temperature: float = 0.2,
         response_format: str | None = "json_object",
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         if response_format:
             payload["response_format"] = {"type": response_format}
 
@@ -127,7 +130,19 @@ class LLMAgent:
         ]
         self._last_messages = messages
 
-        data = await self.client.complete(messages, temperature=self.temperature)
+        # 事前拦截：预算已耗尽就不发请求；输出上限取配置与剩余预算的较小值。
+        # 注意 max_tokens 只限制输出，usage.total_tokens 还含输入，事后记账仍可能超限，
+        # 但单次输出失控的上限被封住了。
+        remaining = budget.limits.tokens - budget.tokens_used
+        if remaining <= 0:
+            raise BudgetExceeded(
+                f"token 预算已耗尽: {budget.tokens_used} >= {budget.limits.tokens}",
+                code="BUDGET_TOKENS",
+            )
+        max_tokens = min(self.max_output_tokens, remaining)
+        data = await self.client.complete(
+            messages, temperature=self.temperature, max_tokens=max_tokens
+        )
         text, tokens = self._parse_choice(data)
         budget.consume_tokens(tokens)
 
