@@ -16,6 +16,8 @@ from .approval import (
     request_approval,
 )
 from .budget import Budget, BudgetLimits
+from .checkpoint import NullCheckpointStore, RunState, SqliteCheckpointStore
+from .credentials import Credential, CredentialBroker, CredentialError
 from .errors import (
     BudgetExceeded,
     FatalError,
@@ -34,6 +36,16 @@ from .models import (
 )
 from .orchestrator import Orchestrator, OrchestratorConfig
 from .retry import RetryPolicy, backoff_schedule, call_with_retry
+from .tools import (
+    FunctionTool,
+    Tool,
+    ToolBox,
+    ToolNotFound,
+    ToolNotAllowed,
+    ToolPolicy,
+    ToolResult,
+    ToolSpec,
+)
 from .tracing import SpanCollector, traceparent
 
 __all__ = [
@@ -48,6 +60,20 @@ __all__ = [
     "RecordingGate",
     "Decision",
     "request_approval",
+    "Credential",
+    "CredentialBroker",
+    "CredentialError",
+    "SqliteCheckpointStore",
+    "NullCheckpointStore",
+    "RunState",
+    "Tool",
+    "ToolBox",
+    "ToolPolicy",
+    "ToolSpec",
+    "ToolResult",
+    "ToolNotAllowed",
+    "ToolNotFound",
+    "FunctionTool",
     "Budget",
     "BudgetLimits",
     "OrchestrationError",
