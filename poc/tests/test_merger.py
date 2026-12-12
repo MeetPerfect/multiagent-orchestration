@@ -133,5 +133,40 @@ class TestMergerWithOrchestrator(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(report.degraded)
 
 
+
+class TestMergerHygiene(unittest.TestCase):
+    def test_duplicate_findings_from_same_branch_count_once(self):
+        report = merge_results(
+            "t",
+            [
+                res("a", ("k", "x", 0.6), ("k", "x", 0.6), ("k", "x", 0.6)),
+                res("b", ("k", "y", 0.9)),
+            ],
+        )
+        # a 重复三条也只算一票 0.6，b 的 0.9 胜出
+        self.assertEqual(report.facts["k"], "y")
+
+    def test_nan_confidence_does_not_break_scoring(self):
+        report = merge_results(
+            "t",
+            [res("a", ("k", "x", float("nan"))), res("b", ("k", "y", 0.5))],
+        )
+        self.assertEqual(report.facts["k"], "y")
+
+    def test_key_whitespace_normalized(self):
+        report = merge_results(
+            "t",
+            [res("a", (" port ", "8080", 1.0)), res("b", ("port", "9090", 1.0))],
+        )
+        self.assertEqual(report.unresolved, ["port"])
+
+    def test_empty_value_ignored(self):
+        report = merge_results(
+            "t",
+            [res("a", ("k", "", 1.0)), res("b", ("k", "y", 0.5))],
+        )
+        self.assertEqual(report.facts, {"k": "y"})
+        self.assertEqual(report.conflicts, [])
+
 if __name__ == "__main__":
     unittest.main()
