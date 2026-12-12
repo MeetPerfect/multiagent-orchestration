@@ -7,6 +7,7 @@ value，直接拼在一起就是把矛盾交给下游。这里按"置信度加�
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -84,17 +85,31 @@ def merge_results(
     for r in results:
         if r.status not in (Status.OK, Status.DEGRADED):
             continue
+        # 同一分支对同一 key 只计一票（取置信度最高的一条），防止重复 findings 刷票
+        per_key: dict[str, dict[str, Any]] = {}
         for f in r.findings or []:
-            key = f.get("key")
-            if not key:
+            key = str(f.get("key") or "").strip()
+            value = str(f.get("value", "")).strip()
+            if not key or not value:
                 continue
-            grouped.setdefault(key, []).append(
-                {
-                    "subtask_id": r.subtask_id,
-                    "value": str(f.get("value", "")),
-                    "confidence": float(f.get("confidence", 1.0)),
-                }
-            )
+            try:
+                confidence = float(f.get("confidence", 1.0))
+            except (TypeError, ValueError):
+                confidence = 1.0
+            if not math.isfinite(confidence):
+                # NaN/无穷会让打分排序不可预测，按无置信度处理
+                confidence = 0.0
+            confidence = max(0.0, confidence)
+            candidate = {
+                "subtask_id": r.subtask_id,
+                "value": value,
+                "confidence": confidence,
+            }
+            existing = per_key.get(key)
+            if existing is None or confidence > existing["confidence"]:
+                per_key[key] = candidate
+        for key, candidate in per_key.items():
+            grouped.setdefault(key, []).append(candidate)
 
     for key, candidates in grouped.items():
         values = {c["value"] for c in candidates}

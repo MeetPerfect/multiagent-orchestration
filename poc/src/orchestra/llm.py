@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -176,5 +177,9 @@ def parse_structured(text: str) -> tuple[str, list[dict[str, Any]]]:
                 conf = float(f.get("confidence", 1.0))
             except (TypeError, ValueError):
                 conf = 1.0
+            if not math.isfinite(conf):
+                conf = 1.0
+            # 模型自报置信度钳制到 [0, 1]，防止一票定胜负
+            conf = min(1.0, max(0.0, conf))
             findings.append({"key": key, "value": value, "confidence": conf})
     return summary or text.strip(), findings
