@@ -18,6 +18,7 @@ from typing import Callable
 from .agents import Agent
 from .approval import ApprovalGate, ApprovalDenied, build_request, request_approval
 from .budget import Budget, BudgetLimits
+from .checkpoint import CheckpointStore, RunState
 from .errors import BudgetExceeded, OrchestrationError
 from .idempotency import ResultStore
 from .models import Status, Subtask, SubtaskResult, TaskRun
@@ -47,6 +48,7 @@ class Orchestrator:
         *,
         on_span: Callable[[dict], None] | None = None,
         gate: ApprovalGate | None = None,
+        checkpoints: CheckpointStore | None = None,
     ) -> None:
         self.agents = agents
         self.store = store
@@ -54,21 +56,26 @@ class Orchestrator:
         self._sem = asyncio.Semaphore(self.config.max_concurrency)
         self._on_span = on_span
         self.gate = gate
+        self.checkpoints = checkpoints
+        self._state_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     async def run(self, task_id: str, subtasks: list[Subtask]) -> TaskRun:
         started = time.monotonic()
+        state = self.checkpoints.get(task_id) if self.checkpoints else None
+        if state is None:
+            state = RunState(task_id=task_id)
+
         results = await asyncio.gather(
-            *(self._run_one(task_id, st) for st in subtasks),
+            *(self._run_one(task_id, st, state) for st in subtasks),
         )
         wall_ms = int((time.monotonic() - started) * 1000)
 
         run = TaskRun(task_id=task_id, results=list(results), wall_ms=wall_ms)
         # 缓存命中不产生实际消耗，汇总成本时排除，避免重复计费
-        run.total_tokens = sum(r.tokens for r in run.results if not r.from_cache)
-        run.total_tool_calls = sum(
-            r.tool_calls for r in run.results if not r.from_cache
-        )
+        billed = [r for r in run.results if not (r.from_cache or r.resumed)]
+        run.total_tokens = sum(r.tokens for r in billed)
+        run.total_tool_calls = sum(r.tool_calls for r in billed)
 
         required_failed = [
             r
@@ -88,12 +95,26 @@ class Orchestrator:
             run.degraded = True
         else:
             run.status = Status.OK
+
+        state.status = run.status.value
+        state.updated_at = time.time()
+        if self.checkpoints:
+            self.checkpoints.put(state)
         return run
 
     # ------------------------------------------------------------------
-    async def _run_one(self, task_id: str, subtask: Subtask) -> SubtaskResult:
+    async def _run_one(
+        self, task_id: str, subtask: Subtask, state: RunState | None = None
+    ) -> SubtaskResult:
         async with self._sem:
             key = subtask.idempotency_key(task_id)
+
+            # 断点续跑：已完成的分支直接复用，不再调用 agent
+            if state is not None and subtask.id in state.completed:
+                resumed = SubtaskResult.from_dict(state.completed[subtask.id])
+                resumed.resumed = True
+                self._emit("resumed", task_id, subtask, resumed)
+                return resumed
 
             cached = self.store.get(key)
             if cached is not None:
@@ -145,6 +166,11 @@ class Orchestrator:
             result.elapsed_ms = int((time.monotonic() - started) * 1000)
             result.attempts = attempts
             self.store.put(key, result)
+
+            if state is not None and self.checkpoints is not None:
+                async with self._state_lock:
+                    state.mark_done(result)
+                    self.checkpoints.put(state)
             self._emit("subtask_ok", task_id, subtask, result)
             return result
 

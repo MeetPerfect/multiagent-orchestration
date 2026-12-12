@@ -11,7 +11,7 @@ PYTHONPATH=src python3 -m orchestra.cli --runs 2          # 跑两次，第二�
 PYTHONPATH=src python3 -m orchestra.cli --db ./run.db    # 幂等库落盘，跨进程也生效
 PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与基线比对
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
-python3 -m unittest discover -s tests -v                 # 88 个用例
+python3 -m unittest discover -s tests -v                 # 95 个用例
 ```
 
 预期：CLI 第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
@@ -36,6 +36,20 @@ python3 -m unittest discover -s tests -v                 # 88 个用例
 - **墙钟**：扇出等于最慢分支，串行是求和；本例里超时预算反过来让扇出多等了 1s，属于预期内的代价。
 
 回退判定阈值写死在 `regression.Thresholds`：token 涨幅 >10%、墙钟涨幅 >20%、成功率或覆盖率下降 >2pp 即报错退出（退出码 1），可直接挂 CI。
+
+## 断点续跑
+
+```python
+orch = Orchestrator(agents, store, config, checkpoints=SqliteCheckpointStore("state.db"))
+run = await orch.run(task_id, subtasks)   # 崩溃后同 task_id 再跑一次即可
+```
+
+和幂等库的分工别混：
+
+- 幂等库按**子任务输入**缓存，防重复副作用，换个 task_id 也会命中
+- checkpoint 按 **task_id** 记录编排进度，进程崩了接着跑，不依赖缓存
+
+续跑分支标记 `resumed=True`，**不计入总 token**（没有真实消耗）；失败分支不写进已完成集合，所以下次仍会重跑。
 
 ## 高危操作审批
 
@@ -108,11 +122,12 @@ src/orchestra/
   regression.py    fixtures 回放、四项指标、基线快照与回退判定
   report.py        看板汇总：失败率、降级率、冲突率、单任务成本、p50/p95 墙钟
   approval.py      高危操作审批闸门，未配置/超时/异常一律 fail-closed
+  checkpoint.py    run 级断点续跑：每完成一个子任务落一次状态，重启后跳过已完成分支
   llm.py           OpenAI 兼容客户端 + LLMAgent，HTTP 错误映射到可重试/致命
   tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             88 个用例，覆盖下面判据
+tests/             95 个用例，覆盖下面判据
 fixtures/          regression.jsonl（用例）+ baseline.json（快照）
 examples/          live_run.py（接真实模型，不在 CI 跑）
 ```

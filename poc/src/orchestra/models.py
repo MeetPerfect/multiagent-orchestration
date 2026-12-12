@@ -70,6 +70,7 @@ class SubtaskResult:
     elapsed_ms: int = 0
     attempts: int = 0
     from_cache: bool = False
+    resumed: bool = False
     # 结构化结论：[{key, value, confidence}]，供归并阶段做冲突裁决
     findings: list[dict[str, Any]] = field(default_factory=list)
 
@@ -86,6 +87,7 @@ class SubtaskResult:
             "elapsed_ms": self.elapsed_ms,
             "attempts": self.attempts,
             "from_cache": self.from_cache,
+            "resumed": self.resumed,
             "findings": self.findings,
         }
 
@@ -103,6 +105,7 @@ class SubtaskResult:
             elapsed_ms=data.get("elapsed_ms", 0),
             attempts=data.get("attempts", 0),
             from_cache=data.get("from_cache", False),
+            resumed=data.get("resumed", False),
             findings=data.get("findings", []),
         )
 
