@@ -1,0 +1,70 @@
+"""演示入口：python -m orchestra.cli
+
+跑一个扇出-汇聚示例，打印每个子任务状态、总成本与 trace 摘要。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+
+from .agents import FakeAgent
+from .budget import BudgetLimits
+from .idempotency import NullResultStore, SqliteResultStore
+from .models import Subtask, SubtaskKind
+from .orchestrator import Orchestrator, OrchestratorConfig
+from .retry import RetryPolicy
+from .tracing import SpanCollector
+
+
+def build_scenario() -> list[Subtask]:
+    return [
+        Subtask(id="topo", kind=SubtaskKind.RESEARCH, input="拓扑范式", role="researcher"),
+        Subtask(id="frameworks", kind=SubtaskKind.RESEARCH, input="框架对比", role="researcher"),
+        Subtask(id="landing", kind=SubtaskKind.RESEARCH, input="生产落地", role="researcher"),
+        Subtask(
+            id="review",
+            kind=SubtaskKind.VERIFY,
+            input="交叉复核",
+            role="reviewer",
+            required=False,
+        ),
+    ]
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description="多智能体编排 PoC")
+    parser.add_argument("--db", default=":memory:", help="幂等库路径，默认内存")
+    parser.add_argument("--trace-out", default="", help="span 落盘 JSONL 路径")
+    parser.add_argument("--runs", type=int, default=1, help="重复执行次数，验证幂等")
+    args = parser.parse_args()
+
+    store = SqliteResultStore(args.db) if args.db != "none" else NullResultStore()
+    collector = SpanCollector(args.trace_out or None)
+    orch = Orchestrator(
+        agents={
+            "researcher": FakeAgent(role="researcher", latency_s=0.15, tokens=420),
+            "reviewer": FakeAgent(role="reviewer", latency_s=0.1, tokens=260, tool_calls=2),
+        },
+        store=store,
+        config=OrchestratorConfig(
+            limits=BudgetLimits(tokens=2_000, seconds=5.0, tool_calls=6),
+            retry=RetryPolicy(max_attempts=3, initial_s=0.05, jitter=False),
+        ),
+        on_span=collector.on_event,
+    )
+
+    for i in range(args.runs):
+        run = await orch.run("demo-task", build_scenario())
+        print(f"\n=== run {i + 1} ===")
+        print(json.dumps(run.summary(), ensure_ascii=False, indent=2))
+
+    print("\n=== trace ===")
+    print(json.dumps(collector.summary(), ensure_ascii=False, indent=2))
+    store.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

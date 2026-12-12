@@ -1,0 +1,194 @@
+"""扇出-汇聚编排器。
+
+关键设计：
+1. 每个子任务独立 Task：一个分支失败/超时不影响其他分支收集结果。
+2. 子任务内部异常全部收敛成 SubtaskResult，不向 TaskGroup 抛异常——避免
+   一个分支炸掉把兄弟分支全 cancel 掉。
+3. 归并阶段再按 required 判定整体成败：必选失败 → 整体失败；可选失败 → 降级。
+4. 幂等键在真正调用 agent 前查、成功后写，重复执行不会产生重复副作用。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from .agents import Agent
+from .budget import Budget, BudgetLimits
+from .errors import BudgetExceeded, OrchestrationError
+from .idempotency import ResultStore
+from .models import Status, Subtask, SubtaskResult, TaskRun
+from .retry import RetryPolicy, call_with_retry
+
+
+@dataclass
+class OrchestratorConfig:
+    limits: BudgetLimits = None  # type: ignore[assignment]
+    retry: RetryPolicy = None  # type: ignore[assignment]
+    max_concurrency: int = 8
+
+    def __post_init__(self) -> None:
+        if self.limits is None:
+            self.limits = BudgetLimits()
+        if self.retry is None:
+            self.retry = RetryPolicy()
+
+
+class Orchestrator:
+    def __init__(
+        self,
+        agents: dict[str, Agent],
+        store: ResultStore,
+        config: OrchestratorConfig | None = None,
+        *,
+        on_span: Callable[[dict], None] | None = None,
+    ) -> None:
+        self.agents = agents
+        self.store = store
+        self.config = config or OrchestratorConfig()
+        self._sem = asyncio.Semaphore(self.config.max_concurrency)
+        self._on_span = on_span
+
+    # ------------------------------------------------------------------
+    async def run(self, task_id: str, subtasks: list[Subtask]) -> TaskRun:
+        started = time.monotonic()
+        results = await asyncio.gather(
+            *(self._run_one(task_id, st) for st in subtasks),
+        )
+        wall_ms = int((time.monotonic() - started) * 1000)
+
+        run = TaskRun(task_id=task_id, results=list(results), wall_ms=wall_ms)
+        # 缓存命中不产生实际消耗，汇总成本时排除，避免重复计费
+        run.total_tokens = sum(r.tokens for r in run.results if not r.from_cache)
+        run.total_tool_calls = sum(
+            r.tool_calls for r in run.results if not r.from_cache
+        )
+
+        required_failed = [
+            r
+            for r, st in zip(run.results, subtasks)
+            if st.required and r.status not in (Status.OK, Status.DEGRADED)
+        ]
+        optional_failed = [
+            r
+            for r, st in zip(run.results, subtasks)
+            if not st.required and r.status not in (Status.OK, Status.DEGRADED)
+        ]
+
+        if required_failed:
+            run.status = Status.FAILED
+        elif optional_failed:
+            run.status = Status.DEGRADED
+            run.degraded = True
+        else:
+            run.status = Status.OK
+        return run
+
+    # ------------------------------------------------------------------
+    async def _run_one(self, task_id: str, subtask: Subtask) -> SubtaskResult:
+        async with self._sem:
+            key = subtask.idempotency_key(task_id)
+
+            cached = self.store.get(key)
+            if cached is not None:
+                cached.status = Status.OK
+                self._emit("cache_hit", task_id, subtask, cached)
+                return cached
+
+            budget = Budget(self.config.limits)
+            started = time.monotonic()
+
+            try:
+                result, attempts = await call_with_retry(
+                    lambda: self._invoke(subtask, budget),
+                    self.config.retry,
+                )
+            except asyncio.TimeoutError:
+                return self._fail(
+                    subtask,
+                    Status.TIMEOUT,
+                    BudgetExceeded("子任务执行超时", code="BUDGET_WALL_TIME"),
+                    started,
+                    budget,
+                )
+            except BudgetExceeded as exc:
+                return self._fail(subtask, Status.TIMEOUT, exc, started, budget)
+            except OrchestrationError as exc:
+                return self._fail(subtask, Status.FAILED, exc, started, budget)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # 编程错误，不重试
+                return self._fail(
+                    subtask,
+                    Status.FAILED,
+                    OrchestrationError(f"未预期异常: {exc!r}", code="UNEXPECTED"),
+                    started,
+                    budget,
+                )
+
+            result.elapsed_ms = int((time.monotonic() - started) * 1000)
+            result.attempts = attempts
+            self.store.put(key, result)
+            self._emit("subtask_ok", task_id, subtask, result)
+            return result
+
+    async def _invoke(self, subtask: Subtask, budget: Budget) -> SubtaskResult:
+        agent = self.agents.get(subtask.role)
+        if agent is None:
+            raise OrchestrationError(
+                f"未注册的 role: {subtask.role}", code="UNKNOWN_ROLE"
+            )
+
+        budget.check_time()
+        remaining = budget.remaining_seconds()
+        if remaining <= 0:
+            raise BudgetExceeded("墙钟预算已耗尽", code="BUDGET_WALL_TIME")
+
+        out = await asyncio.wait_for(agent.run(subtask, budget), timeout=remaining)
+        return SubtaskResult(
+            subtask_id=subtask.id,
+            status=Status.OK,
+            summary=out.text,
+            tokens=budget.tokens_used,
+            tool_calls=budget.tool_calls_used,
+        )
+
+    # ------------------------------------------------------------------
+    def _fail(
+        self,
+        subtask: Subtask,
+        status: Status,
+        exc: OrchestrationError,
+        started: float,
+        budget: Budget,
+    ) -> SubtaskResult:
+        result = SubtaskResult(
+            subtask_id=subtask.id,
+            status=status,
+            error_code=exc.code,
+            error_message=str(exc),
+            tokens=budget.tokens_used,
+            tool_calls=budget.tool_calls_used,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
+        self._emit("subtask_fail", "", subtask, result)
+        return result
+
+    def _emit(self, event: str, task_id: str, subtask: Subtask, result: SubtaskResult) -> None:
+        if self._on_span is None:
+            return
+        self._on_span(
+            {
+                "event": event,
+                "span": f"agent.{subtask.role}.{subtask.kind.value}",
+                "task_id": task_id,
+                "subtask_id": subtask.id,
+                "status": result.status.value,
+                "tokens": result.tokens,
+                "tool_calls": result.tool_calls,
+                "elapsed_ms": result.elapsed_ms,
+                "error_code": result.error_code,
+            }
+        )

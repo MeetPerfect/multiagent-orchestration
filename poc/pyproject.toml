@@ -1,0 +1,23 @@
+[project]
+name = "orchestra-poc"
+version = "0.1.0"
+description = "多智能体编排最小骨架：扇出-汇聚、三级预算、幂等、可观测"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+otel = ["opentelemetry-sdk>=1.27"]
+
+[project.scripts]
+orchestra-demo = "orchestra.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
