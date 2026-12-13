@@ -104,6 +104,28 @@ Orchestrator(agents, store, config, gate=RecordingGate(your_gate))
 - 拒绝结果**不写幂等库**——补批后重跑能正常执行，不会一直读到旧拒绝
 - `RecordingGate` 记录每次请求与决定，可直接落审计日志
 
+## 成本上限（日预算）
+
+`quota.py` 管"同时跑多少"，`ledger.py` 管"一天总共能烧多少"。落盘到 SQLite，重启不清零：
+
+```python
+from orchestra.ledger import LedgerConfig, TokenLedger
+ledger = TokenLedger("ledger.db", LedgerConfig(daily_tokens=2_000_000))
+orch = Orchestrator(agents=..., store=..., ledger=ledger)
+```
+
+- 入口检查额度，跑完按实际消耗记账；超限抛 `QuotaExceeded(code=DAILY_TOKEN_CAP)`
+- 超额的部分照样记账（账要真实），拒绝发生在下一次 run 的入口
+- 脚本里设 `ORCHESTRA_DAILY_TOKEN_CAP=2000000` 即生效，避免一次大规模扫描烧穿额度
+
+## 渲染与注入防护
+
+模型输出是不可信数据。`render_html.py` 生成 HTML/CSV 时统一处理：
+
+- HTML：所有模型与路径文本走 `html.escape`，`<script>` 只会显示成文本
+- CSV：首字符命中 `= + - @ \t \r` 前置单引号，防止 Excel/Sheets 把结论当公式执行
+- 用法：`PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --out r.html --csv r.csv`
+
 ## 看板指标
 
 回放结束时每个变体会打一行汇总，用来判断"这次改动是不是把可靠性或成本搞坏了"：

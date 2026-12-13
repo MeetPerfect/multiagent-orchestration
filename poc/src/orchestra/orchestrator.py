@@ -51,6 +51,7 @@ class Orchestrator:
         gate: ApprovalGate | None = None,
         checkpoints: CheckpointStore | None = None,
         quota: QuotaManager | None = None,
+        ledger=None,  # TokenLedger | None，避免循环导入不写死类型
     ) -> None:
         self.agents = agents
         self.store = store
@@ -60,17 +61,28 @@ class Orchestrator:
         self.gate = gate
         self.checkpoints = checkpoints
         self.quota = quota
+        self.ledger = ledger
         self._state_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     async def run(
         self, task_id: str, subtasks: list[Subtask], *, tenant: str = "default"
     ) -> TaskRun:
+        if self.ledger is not None:
+            # 入口拦截：额度已耗尽就别再发请求，否则每片都白跑一次
+            self.ledger.check(tenant)
+
         if self.quota is not None:
             self.quota.check_subtask_count(len(subtasks))
             async with self.quota.slot(tenant):
-                return await self._run_inner(task_id, subtasks)
-        return await self._run_inner(task_id, subtasks)
+                run = await self._run_inner(task_id, subtasks)
+        else:
+            run = await self._run_inner(task_id, subtasks)
+
+        if self.ledger is not None:
+            # 按实际消耗记账；超额也记真实账，由下一次 run 的入口检查拒绝
+            self.ledger.charge(tenant, run.total_tokens)
+        return run
 
     async def _run_inner(self, task_id: str, subtasks: list[Subtask]) -> TaskRun:
         started = time.monotonic()

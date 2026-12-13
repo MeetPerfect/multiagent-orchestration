@@ -138,6 +138,15 @@ async def run(args) -> int:
     agents = {"scanner": LLMAgent(role="scanner", client=client, system_prompt=SYSTEM)}
     store = SqliteCheckpointStore(args.state)
 
+    ledger = None
+    daily_cap = os.environ.get("ORCHESTRA_DAILY_TOKEN_CAP")
+    if daily_cap:
+        from orchestra.ledger import LedgerConfig, TokenLedger
+
+        ledger = TokenLedger(args.ledger, LedgerConfig(daily_tokens=int(daily_cap)))
+        snap = ledger.snapshot("local")
+        print(f"  日预算: 已用 {snap['used']} / 上限 {snap['limit']}（{snap['day']}）")
+
     orch = Orchestrator(
         agents=agents,
         store=__import__("orchestra").NullResultStore(),
@@ -147,6 +156,7 @@ async def run(args) -> int:
         ),
         checkpoints=store,
         quota=QuotaManager(QuotaConfig(max_inflight_per_tenant=args.concurrency)),
+        ledger=ledger,
     )
 
     subtasks = []
@@ -235,6 +245,7 @@ def main() -> None:
     ap.add_argument("--state", default="scan_state.db")
     ap.add_argument("--out", default="reports/live-scan.json")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--ledger", default="ledger.db", help="token 账本路径")
     ap.add_argument("--no-single", action="store_true", help="跳过单 agent 对照（大规模仓库时省成本）")
     args = ap.parse_args()
     sys.exit(asyncio.run(run(args)))
