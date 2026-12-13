@@ -5,3 +5,6 @@ poc/*.db
 poc/*.db-wal
 poc/*.db-shm
 .venv/
+.env
+targets/
+reports/
