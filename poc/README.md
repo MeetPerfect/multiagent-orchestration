@@ -126,8 +126,12 @@ runs=5 subtasks=10 失败率=20.0% 降级率=20.0% 冲突率=0.0%(未裁决 0%)
 - 值冲突 → 置信度加权的多数票；前两名差距 < `TIE_MARGIN`（默认 0.15）判为**裁决不了**
 - 未裁决的 key 进 `unresolved`，报告 `degraded=true`，交调用方决定重跑 / 降级 / 转人工
 - 失败分支不参与投票，避免"没跑出结论"被当成反对票
+- **同文件行号相差 ≤5 行视为同一处**（`LINE_TOLERANCE`）：模型引用行号常偏 3~5 行，严格按 key 相等会把同一缺陷拆成两条
+- 相邻行但措辞不同 → 记进 `agreements`（互相印证，取最高置信度说法），**不算冲突**
 
 `python3 -m orchestra.cli` 的 `=== merge ===` 段可以直接看到 3:1 的多数票裁决结果。
+
+真实数据上的效果：xiaohongshu 12 片 100 条 findings，聚类后收敛到 98 条事实 + 2 条 agreement（`NoteServiceImpl.java:223/227`、`CountFollowingConsumer.java:65/70` 各是同一处缺陷被两条分支在不同行报出）。如果没有这步，同一缺陷会在报告里出现两次。
 
 ## 接真实模型
 

@@ -174,16 +174,23 @@ async def run(args) -> int:
     print(f"  归并：facts={len(report.facts)} 冲突={len(report.conflicts)} 未裁决={report.unresolved}")
 
     # 单 agent 对照：同一批分片串行做完
-    single = SingleAgentRunner(
-        LLMAgent(role="scanner", client=client, system_prompt=SYSTEM),
-        limits=BudgetLimits(tokens=args.token_budget * 4, seconds=args.timeout * 4, tool_calls=0),
-        context_overhead_tokens=800,
-    )
-    s_start = time.monotonic()
-    single_run = await single.run(f"scan:{repo.name}", subtasks)
-    single_wall = int((time.monotonic() - s_start) * 1000)
-    print(f"\n=== 单 agent 结果 ===")
-    print(f"  token={single_run.total_tokens} 墙钟={single_wall}ms 状态={single_run.status.value}")
+    # 大规模仓库下这一路会因上下文累积而指数变贵（12 片 ≈ 千万级 token），
+    # 用 --no-single 跳过，只做扇出自身的规模测试
+    single_run = None
+    single_wall = 0
+    if not args.no_single:
+        single = SingleAgentRunner(
+            LLMAgent(role="scanner", client=client, system_prompt=SYSTEM),
+            limits=BudgetLimits(tokens=args.token_budget * 4, seconds=args.timeout * 4, tool_calls=0),
+            context_overhead_tokens=800,
+        )
+        s_start = time.monotonic()
+        single_run = await single.run(f"scan:{repo.name}", subtasks)
+        single_wall = int((time.monotonic() - s_start) * 1000)
+        print(f"\n=== 单 agent 结果 ===")
+        print(f"  token={single_run.total_tokens} 墙钟={single_wall}ms 状态={single_run.status.value}")
+    else:
+        print("\n=== 单 agent 对照：已跳过（--no-single）===")
 
     dash = aggregate([run_res]).to_dict()
     print("\n=== 看板 ===")
@@ -199,8 +206,11 @@ async def run(args) -> int:
                 "shards": len(shards),
                 "fanout": {"tokens": run_res.total_tokens, "wall_ms": fanout_wall,
                            "status": run_res.status.value, "results": [r.to_dict() for r in run_res.results]},
-                "single": {"tokens": single_run.total_tokens, "wall_ms": single_wall,
-                           "status": single_run.status.value},
+                "single": None if single_run is None else {
+                    "tokens": single_run.total_tokens,
+                    "wall_ms": single_wall,
+                    "status": single_run.status.value,
+                },
                 "merged": report.to_dict(),
                 "dashboard": dash,
             },
@@ -225,6 +235,7 @@ def main() -> None:
     ap.add_argument("--state", default="scan_state.db")
     ap.add_argument("--out", default="reports/live-scan.json")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-single", action="store_true", help="跳过单 agent 对照（大规模仓库时省成本）")
     args = ap.parse_args()
     sys.exit(asyncio.run(run(args)))
 

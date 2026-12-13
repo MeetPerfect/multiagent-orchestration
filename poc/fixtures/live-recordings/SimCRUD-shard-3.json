@@ -1,0 +1,28 @@
+{
+ "repo": "SimCRUD",
+ "shard": "shard-3",
+ "model": "gpt-5.6",
+ "files": [
+  "api_gateway/user/internal/logic/registrylogic.go",
+  "api_gateway/user/internal/logic/userinfologic.go",
+  "api_gateway/user/internal/svc/servicecontext.go",
+  "api_gateway/user/internal/types/types.go",
+  "common/bcryptx/bcryptx.go",
+  "service/comment/internal/logic/commentactionlogic.go",
+  "service/comment/model/vars.go",
+  "service/user/internal/config/config.go",
+  "service/user/internal/logic/registrylogic.go",
+  "service/user/internal/logic/userinfologic.go",
+  "service/user/model/usermodel.go",
+  "service/user/user.go",
+  "service/user/userclient/user.go"
+ ],
+ "prompt_chars": 12202,
+ "response": "{\"summary\":\"用户身份上下文解析可能触发崩溃；注册存在并发竞态且密码明文入库；更新密码忽略受影响行数，目标不存在时仍会返回成功。\",\"findings\":[{\"key\":\"issue:api_gateway/user/internal/logic/userinfologic.go:34\",\"value\":\"边界缺失: 对 uid 直接执行 json.Number 类型断言，值缺失或类型异常时会 panic\",\"confidence\":0.99},{\"key\":\"issue:service/user/internal/logic/registrylogic.go:30\",\"value\":\"并发竞争: 用户名查重与插入不是原子操作，并发注册可能同时通过查重\",\"confidence\":0.91},{\"key\":\"issue:service/user/internal/logic/registrylogic.go:40\",\"value\":\"边界缺失: 注册密码未经哈希处理即写入数据库\",\"confidence\":0.99},{\"key\":\"issue:service/user/model/usermodel.go:70\",\"value\":\"错误未处理: 更新密码忽略 RowsAffected，用户不存在或已删除时仍返回成功\",\"confidence\":0.98}]}",
+ "usage": {
+  "prompt_tokens": 3414,
+  "completion_tokens": 1477,
+  "total_tokens": 4891
+ },
+ "elapsed_ms": 29326
+}

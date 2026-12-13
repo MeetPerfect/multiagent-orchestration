@@ -1,0 +1,32 @@
+{
+ "SimCRUD": {
+  "description": "Go 微服务（go-zero + gRPC），3 片分片排查的 golden 期望",
+  "model": "gpt-5.6",
+  "recorded_at": "2026-12-12",
+  "min_facts": 10,
+  "shards": {
+   "shard-1": {
+    "keys": [
+     "issue:service/user/model/usermodel_gen.go:64",
+     "issue:service/user/model/usermodel_gen.go:98"
+    ]
+   },
+   "shard-2": {
+    "keys": [
+     "issue:api_gateway/user/internal/logic/updatepasswordlogic.go:43",
+     "issue:service/user/internal/logic/loginlogic.go:32",
+     "issue:service/user/internal/logic/updatepasswordlogic.go:33",
+     "issue:common/jwtx/jwtx.go:17"
+    ]
+   },
+   "shard-3": {
+    "keys": [
+     "issue:api_gateway/user/internal/logic/userinfologic.go:34",
+     "issue:service/user/internal/logic/registrylogic.go:30",
+     "issue:service/user/internal/logic/registrylogic.go:40",
+     "issue:service/user/model/usermodel.go:70"
+    ]
+   }
+  }
+ }
+}

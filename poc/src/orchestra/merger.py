@@ -8,6 +8,7 @@ value，直接拼在一起就是把矛盾交给下游。这里按"置信度加�
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,6 +16,13 @@ from .models import Status, SubtaskResult
 
 # 前两名得分差距小于该值即视为裁决不了（经验值，按业务调）
 TIE_MARGIN = 0.15
+
+# 同一文件内行号相差不超过该值，视为在说同一处问题。
+# 模型引用行号经常偏 3~5 行（函数签名 vs 函数体、注释 vs 赋值），
+# 严格按 key 相等去重会把同一缺陷拆成多条，冲突率也因此被高估。
+LINE_TOLERANCE = 5
+
+_KEY_RE = re.compile(r"^(?P<prefix>[^:]+):(?P<file>.+):(?P<line>\d+)$")
 
 
 @dataclass
@@ -36,11 +44,32 @@ class Conflict:
 
 
 @dataclass
+class Agreement:
+    """多个分支指到同一处（文件相同、行号相近），说法不同但也算互相印证。"""
+
+    key: str
+    merged_from: list[str]
+    value: str
+    branches: list[str]
+    confidence: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "merged_from": self.merged_from,
+            "value": self.value,
+            "branches": self.branches,
+            "confidence": round(self.confidence, 2),
+        }
+
+
+@dataclass
 class MergedReport:
     task_id: str
     sections: list[dict[str, Any]] = field(default_factory=list)
     conflicts: list[Conflict] = field(default_factory=list)
     facts: dict[str, str] = field(default_factory=dict)
+    agreements: list[Agreement] = field(default_factory=list)
     degraded: bool = False
 
     @property
@@ -53,9 +82,38 @@ class MergedReport:
             "sections": self.sections,
             "facts": self.facts,
             "conflicts": [c.to_dict() for c in self.conflicts],
+            "agreements": [a.to_dict() for a in self.agreements],
             "unresolved": self.unresolved,
             "degraded": self.degraded,
         }
+
+
+def cluster_keys(keys: list[str], tolerance: int = LINE_TOLERANCE) -> dict[str, str]:
+    """把"同文件 + 行号相近"的 key 归到同一个 canonical key。
+
+    canonical 取该簇里行号最小的那个原始 key，保证结果稳定可复现。
+    """
+    parsed: dict[str, tuple[str, str, int]] = {}
+    for key in keys:
+        m = _KEY_RE.match(key)
+        if m:
+            parsed[key] = (m.group("prefix"), m.group("file"), int(m.group("line")))
+
+    groups: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    for key, (prefix, file, line) in parsed.items():
+        groups.setdefault((prefix, file), []).append((line, key))
+
+    mapping = {key: key for key in keys if key not in parsed}
+    for _, items in groups.items():
+        items.sort()
+        cluster_start = items[0]
+        prev = items[0][0]
+        for line, key in items:
+            if line - prev > tolerance:
+                cluster_start = (line, key)
+            prev = line
+            mapping[key] = cluster_start[1]
+    return mapping
 
 
 def merge_results(
@@ -63,6 +121,7 @@ def merge_results(
     results: list[SubtaskResult],
     *,
     tie_margin: float = TIE_MARGIN,
+    line_tolerance: int = LINE_TOLERANCE,
 ) -> MergedReport:
     """合并子任务结果并裁决冲突。
 
@@ -109,12 +168,36 @@ def merge_results(
             if existing is None or confidence > existing["confidence"]:
                 per_key[key] = candidate
         for key, candidate in per_key.items():
+            candidate = dict(candidate)
+            candidate["origin"] = key
             grouped.setdefault(key, []).append(candidate)
 
+    # 行号相近的 key 视为同一处：先聚类再投票，否则同一缺陷会被拆成两条事实
+    mapping = cluster_keys(list(grouped), line_tolerance)
+    clustered: dict[str, list[dict[str, Any]]] = {}
     for key, candidates in grouped.items():
+        clustered.setdefault(mapping[key], []).extend(candidates)
+
+    for key, candidates in clustered.items():
         values = {c["value"] for c in candidates}
         if len(values) == 1:
             report.facts[key] = candidates[0]["value"]
+            continue
+
+        origins = {c["origin"] for c in candidates}
+        if len(origins) > 1:
+            # 不同分支指到同一处的相邻行：属于互相印证，不是矛盾，取最高置信度的说法
+            best = max(candidates, key=lambda c: c["confidence"])
+            report.facts[key] = best["value"]
+            report.agreements.append(
+                Agreement(
+                    key=key,
+                    merged_from=sorted(origins),
+                    value=best["value"],
+                    branches=sorted({c["subtask_id"] for c in candidates}),
+                    confidence=best["confidence"],
+                )
+            )
             continue
 
         scores: dict[str, float] = {}

@@ -1,0 +1,27 @@
+{
+ "repo": "SimCRUD",
+ "shard": "shard-1",
+ "model": "gpt-5.6",
+ "files": [
+  "api_gateway/user/internal/handler/routes.go",
+  "api_gateway/user/internal/handler/updatepasswordhandler.go",
+  "api_gateway/user/internal/logic/loginlogic.go",
+  "api_gateway/user/user.go",
+  "service/comment/comment.go",
+  "service/comment/commentservice/commentservice.go",
+  "service/comment/internal/logic/commentlistlogic.go",
+  "service/comment/internal/svc/servicecontext.go",
+  "service/user/internal/server/userserver.go",
+  "service/user/internal/svc/servicecontext.go",
+  "service/user/model/usermodel_gen.go",
+  "service/user/model/vars.go"
+ ],
+ "prompt_chars": 12179,
+ "response": "{\"summary\":\"用户模型查询未排除逻辑删除记录，且全字段更新缺少并发冲突检测，可能造成已删除数据被返回及并发写覆盖。\",\"findings\":[{\"key\":\"issue:service/user/model/usermodel_gen.go:64\",\"value\":\"边界缺失: FindOne 和 FindOneByName 查询均未限制 is_deleted=0，会返回已逻辑删除的用户。\",\"confidence\":0.96},{\"key\":\"issue:service/user/model/usermodel_gen.go:98\",\"value\":\"并发竞争: Update 仅按 id 覆盖全部字段且无版本或更新时间条件，并发更新会静默丢失先提交的数据。\",\"confidence\":0.9}]}",
+ "usage": {
+  "prompt_tokens": 3434,
+  "completion_tokens": 1417,
+  "total_tokens": 4851
+ },
+ "elapsed_ms": 29339
+}

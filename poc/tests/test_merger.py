@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from orchestra.merger import merge_results, TIE_MARGIN
+from orchestra.merger import TIE_MARGIN, cluster_keys, merge_results
 from orchestra.models import Status, SubtaskResult
 
 
@@ -167,6 +167,66 @@ class TestMergerHygiene(unittest.TestCase):
         )
         self.assertEqual(report.facts, {"k": "y"})
         self.assertEqual(report.conflicts, [])
+
+class TestLineClustering(unittest.TestCase):
+    def test_cluster_keys_groups_nearby_lines(self):
+        keys = [
+            "issue:/a/b.go:10",
+            "issue:/a/b.go:13",
+            "issue:/a/b.go:40",
+            "issue:/a/c.go:12",
+        ]
+        mapping = cluster_keys(keys, tolerance=5)
+        self.assertEqual(mapping["issue:/a/b.go:13"], "issue:/a/b.go:10")
+        self.assertEqual(mapping["issue:/a/b.go:40"], "issue:/a/b.go:40")
+        # 不同文件即使行号相近也不能合并
+        self.assertEqual(mapping["issue:/a/c.go:12"], "issue:/a/c.go:12")
+
+    def test_cluster_keys_ignores_unparsable_keys(self):
+        mapping = cluster_keys(["summary", "issue:/a/b.go:7"], tolerance=5)
+        self.assertEqual(mapping["summary"], "summary")
+        self.assertEqual(mapping["issue:/a/b.go:7"], "issue:/a/b.go:7")
+
+    def test_nearby_lines_across_branches_become_agreement_not_conflict(self):
+        # 两个分支说同一处缺陷，行号偏 3 行、措辞不同 —— 这是互相印证，不是矛盾
+        report = merge_results(
+            "t",
+            [
+                res("a", ("issue:/s/logic.go:43", "缺失: uid 未做类型检查会 panic", 0.9)),
+                res("b", ("issue:/s/logic.go:46", "边界缺失: 直接断言 json.Number 会崩溃", 0.95)),
+            ],
+        )
+        self.assertEqual(report.conflicts, [])
+        self.assertEqual(len(report.agreements), 1)
+        agreement = report.agreements[0]
+        self.assertEqual(agreement.key, "issue:/s/logic.go:43")
+        self.assertEqual(sorted(agreement.merged_from), ["issue:/s/logic.go:43", "issue:/s/logic.go:46"])
+        self.assertEqual(sorted(agreement.branches), ["a", "b"])
+        self.assertIn("崩溃", report.facts["issue:/s/logic.go:43"])
+
+    def test_same_key_different_values_still_conflicts(self):
+        report = merge_results(
+            "t",
+            [
+                res("a", ("issue:/s/logic.go:43", "是死锁", 1.0)),
+                res("b", ("issue:/s/logic.go:43", "是泄漏", 0.1)),
+            ],
+        )
+        self.assertEqual(len(report.conflicts), 1)
+        self.assertEqual(report.agreements, [])
+
+    def test_line_tolerance_can_be_disabled(self):
+        report = merge_results(
+            "t",
+            [
+                res("a", ("issue:/s/logic.go:43", "说法一", 1.0)),
+                res("b", ("issue:/s/logic.go:46", "说法二", 1.0)),
+            ],
+            line_tolerance=0,
+        )
+        self.assertEqual(len(report.facts), 2)
+        self.assertEqual(report.agreements, [])
+
 
 if __name__ == "__main__":
     unittest.main()

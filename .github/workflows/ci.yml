@@ -20,3 +20,5 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: 回归回放（回退即失败）
         run: PYTHONPATH=src python -m orchestra.replay
+      - name: 真实模型 golden 回放（离线，不需要 key）
+        run: PYTHONPATH=src python -m orchestra.live_replay --verbose
