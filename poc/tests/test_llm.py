@@ -79,6 +79,19 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.last_payload["model"], "m")
         self.assertEqual(self.last_payload["response_format"], {"type": "json_object"})
 
+    async def test_sends_explicit_user_agent(self):
+        # 部分中转会拦掉默认的 Python-urllib UA，必须显式给一个
+        client = self.make(200, ok_body('{"summary":"s"}'))
+        await client.complete([{"role": "user", "content": "hi"}])
+        ua = self.last_headers["User-Agent"]
+        self.assertTrue(ua)
+        self.assertNotIn("python-urllib", ua.lower())
+
+    async def test_user_agent_is_configurable(self):
+        client = self.make(200, ok_body('{"summary":"s"}'), user_agent="my-gateway/2.0")
+        await client.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(self.last_headers["User-Agent"], "my-gateway/2.0")
+
     async def test_429_is_retryable(self):
         client = self.make(429, b'{"error":{"message":"rate limited"}}')
         with self.assertRaises(RetryableError) as ctx:
@@ -105,6 +118,26 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         client = self.make(200, b"not json")
         with self.assertRaises(RetryableError):
             await client.complete([])
+
+    async def test_relay_block_page_is_retryable(self):
+        # 中转的软拦截：HTTP 200 + 反蒸馏声明 + 全零 usage
+        junk = ok_body("本站已经开启了反蒸馏措施，请不要进行蒸馏。", total_tokens=0)
+        client = self.make(200, junk)
+        with self.assertRaises(RetryableError) as ctx:
+            await client.complete([])
+        self.assertEqual(ctx.exception.code, "RELAY_BLOCKED")
+
+    async def test_zero_usage_marks_blocked(self):
+        # 没有拦截文案但 token 全零，说明请求没落到模型上
+        client = self.make(200, ok_body("正常但空的回答", total_tokens=0))
+        with self.assertRaises(RetryableError) as ctx:
+            await client.complete([])
+        self.assertEqual(ctx.exception.code, "RELAY_BLOCKED")
+
+    async def test_normal_zero_findings_still_passes(self):
+        client = self.make(200, ok_body('{"summary":"无问题","findings":[]}', total_tokens=2100))
+        data = await client.complete([])
+        self.assertEqual(data["usage"]["total_tokens"], 2100)
 
 
 class TestLLMAgent(unittest.IsolatedAsyncioTestCase):

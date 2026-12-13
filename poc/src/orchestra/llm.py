@@ -50,6 +50,7 @@ class OpenAICompatClient:
         timeout: float = 60.0,
         transport: Transport | None = None,
         extra_headers: dict[str, str] | None = None,
+        user_agent: str = "orchestra-poc/1.0",
     ) -> None:
         self.api_key = api_key
         self.model = model
@@ -57,6 +58,9 @@ class OpenAICompatClient:
         self.timeout = timeout
         self._transport = transport or _urllib_transport
         self._extra_headers = extra_headers or {}
+        # 显式 UA：部分中转/网关会拦截默认的 "Python-urllib/x.y" 直接回 502，
+        # 表现为“短请求偶发成功、长请求必挂”，实际与鉴权和长度都无关。
+        self.user_agent = user_agent
 
     async def complete(
         self,
@@ -79,6 +83,7 @@ class OpenAICompatClient:
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
+            "User-Agent": self.user_agent,
             **self._extra_headers,
         }
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -95,9 +100,28 @@ class OpenAICompatClient:
             raise FatalError(f"HTTP {status}: {message}", code=f"HTTP_{status}")
 
         try:
-            return json.loads(raw)
+            data = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise RetryableError(f"响应不是合法 JSON: {exc}", code="BAD_RESPONSE") from exc
+
+        # 中转的软拦截：既不报错也不计费，只回一段“反蒸馏”声明，
+        # 若当成正常结果会污染 findings（表现为“ok 但 0 token、零发现”），必须重试。
+        if _is_relay_block(data):
+            raise RetryableError("中转返回反蒸馏拦截页，未产生真实结果", code="RELAY_BLOCKED")
+        return data
+
+
+def _is_relay_block(data: dict[str, Any]) -> bool:
+    text = ""
+    try:
+        text = data["choices"][0]["message"].get("content") or ""
+    except (KeyError, IndexError, TypeError):
+        pass
+    if "反蒸馏" in text or "反蒸餾" in text or "anti-distillation" in text.lower():
+        return True
+    usage = data.get("usage") or {}
+    # 真实调用必有非零 token；全零说明这一跳根本没落到模型上
+    return bool(usage) and int(usage.get("total_tokens") or 0) == 0
 
 
 def _extract_error(raw: bytes) -> str:

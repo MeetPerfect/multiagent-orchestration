@@ -146,6 +146,15 @@ agents = {"researcher": LLMAgent(role="researcher", client=client, system_prompt
 
 完整示例见 `examples/live_run.py`。
 
+### 第三方中转的两个坑（实测踩过，已修）
+
+接中转（非官方 API）时，两类故障会被误判成"上游挂了"，实际都不在模型侧：
+
+1. **默认 User-Agent 被 WAF 拦掉**。`urllib` 默认发 `Python-urllib/3.x`，部分中转直接回 `502 Upstream request failed`，且短请求偶尔能过、长请求必挂，极易误判成"上游限流"。客户端现在显式设置 UA（`user_agent` 参数，默认 `orchestra-poc/1.0`），可覆盖。
+2. **软拦截页冒充成功响应**。中转可能返回 HTTP 200 + 一段"反蒸馏、请勿批量采集"的声明，`usage.total_tokens` 全为 0。若当正常结果收下，会表现为"状态 ok 但 0 token、零发现"，静默污染 findings。客户端识别该文案或全零 usage 后抛 `RetryableError(code=RELAY_BLOCKED)`，交给编排层重试。
+
+另外两件与代码无关、但会吃掉半天的事：`/v1/responses` 端点在这类中转上常常 404，走 `/v1/chat/completions` 更稳；同一 key 下不同模型可用性差异极大（实测 `gpt-5.6` 可用，`gpt-5.4-mini`、`gpt-6` 恒定 502），选型前先用 `/models` 拿到列表再逐个 ping。
+
 ## 目录
 
 ```
