@@ -231,13 +231,15 @@ src/orchestra/
   live_replay.py   真实模型 golden 回放：状态 / token 记账 / 关键结论 / 冲突数
   render_html.py   报告渲染：HTML 全量转义 + CSV 公式注入中和
   llm.py           OpenAI 兼容客户端 + LLMAgent，HTTP 错误映射到可重试/致命
-  tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
+  tracing.py       agent.{role}.{step} span、W3C traceparent、补发根 span
+  otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             194 个用例，覆盖下面判据
+tests/             208 个用例，覆盖下面判据
 fixtures/          regression.jsonl（12 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
-examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py
+examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py
+deploy/            otelcol.yaml + verify-otel.sh（一键联调）
 ```
 
 ## 已通过的判据
@@ -265,9 +267,28 @@ examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py
 - **假 agent 先跑通**：编排逻辑与模型解耦，接入真实 LLM 只改 `agents.py` 的实现，
   编排层零改动。
 
+## 链路导出到真实 Collector
+
+```bash
+bash poc/deploy/verify-otel.sh          # 首次自动下 otelcol-contrib，起进程、导出、断言、收尾
+PYTHONPATH=src python3 -m orchestra.cli --otel-endpoint http://127.0.0.1:4318
+OTEL_EXPORT_ENDPOINT=http://127.0.0.1:4318 python3 examples/live_scan.py --repo ../targets/SimCRUD --shards 3
+```
+
+不引 `opentelemetry-sdk` 是刻意的：SDK 生成 span_id 后不允许回填已有 id，而这里必须让
+Collector 里的 id 与本地采集器完全一致，才能做"导出内容 == 本地链路"的断言。所以直接
+按 OTLP/HTTP JSON 手写，字段规则：traceId 32 位 / spanId 16 位小写 hex、纳秒时间戳用字符串、
+根 span 不带 parentSpanId、`intValue` 用字符串。
+
+两个真实踩到的坑：
+
+- **只有子 span 没有根 span**：`on_span` 只在子任务结束时回调，根 span 一直没发出去，Collector 里
+  子节点的 parent 查无此 id，图上是断头。修法是 `SpanCollector.root_span()` 收尾补发。
+- **Collector 自己的 metrics 抢 8888**：重复起进程时报 `bind: address already in use`，
+  看起来像配置错，其实是被上一次的进程占着。配置里 `service.telemetry.metrics.level: none` 关掉。
+
 ## 未做（下一步）
 
-- OTel Collector 实际导出与看板联调（换了 `opentelemetry-sdk` 会自动桥接，缺端到端验证）
 - 审批闸门接真实入口（IM / 邮件回调），接口已定，缺真实实现
 - findings 质量抽检：真实结论尚无人工标注，准确率未知
 - 换 Kafka / RabbitMQ 时把 `mq.py` 换掉即可，`dispatch.py` 的语义不用动

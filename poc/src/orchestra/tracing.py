@@ -69,6 +69,28 @@ class SpanCollector:
         self.root_span_id = _span_id()
         self.parent_span_id = context.span_id if context else None
         self._out = Path(out_path) if out_path else None
+        self._root_start_ns = time.time_ns()
+        self._root_emitted = False
+
+    def root_span(self, name: str = "orchestrator.fanout", attributes: dict[str, Any] | None = None) -> Span | None:
+        """收尾时补发根 span。
+
+        不补的话，子 span 的 parentSpanId 指向一个 Collector 里不存在的 id，
+        链路在图上是断头（Jaeger/Tempo 会报 missing parent）。
+        """
+        if self._root_emitted:
+            return None
+        self._root_emitted = True
+        span = Span(
+            name=name,
+            trace_id=self.trace_id,
+            span_id=self.root_span_id,
+            parent_span_id=self.parent_span_id,
+            start_ns=self._root_start_ns,
+            attributes=dict(attributes or {}),
+        )
+        self._emit(span)
+        return span
 
     def _emit(self, span: Span) -> None:
         span.finish()

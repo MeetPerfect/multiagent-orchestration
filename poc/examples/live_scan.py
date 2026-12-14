@@ -147,6 +147,16 @@ async def run(args) -> int:
         snap = ledger.snapshot("local")
         print(f"  日预算: 已用 {snap['used']} / 上限 {snap['limit']}（{snap['day']}）")
 
+    # 设了 OTEL_EXPORT_ENDPOINT 就把 span 真导进 Collector（deploy/otelcol.yaml）
+    collector = None
+    otel_endpoint = os.environ.get("OTEL_EXPORT_ENDPOINT")
+    if otel_endpoint:
+        from orchestra.otel import export_otlp
+        from orchestra.tracing import SpanCollector
+
+        collector = SpanCollector()
+        print(f"  链路导出: {otel_endpoint}（trace {collector.trace_id[:8]}…）")
+
     orch = Orchestrator(
         agents=agents,
         store=__import__("orchestra").NullResultStore(),
@@ -157,6 +167,7 @@ async def run(args) -> int:
         checkpoints=store,
         quota=QuotaManager(QuotaConfig(max_inflight_per_tenant=args.concurrency)),
         ledger=ledger,
+        on_span=collector.on_event if collector else None,
     )
 
     subtasks = []
@@ -179,6 +190,23 @@ async def run(args) -> int:
     for r in run_res.results:
         print(f"  {r.subtask_id:<28}{r.status.value:<10}tokens={r.tokens:<6}{r.elapsed_ms}ms {r.error_code or ''}")
     print(f"  合计 token={run_res.total_tokens} 墙钟={fanout_wall}ms 状态={run_res.status.value}")
+
+    if collector is not None:
+        from orchestra.otel import export_otlp
+
+        collector.root_span(
+            "orchestrator.fanout",
+            {"agent_role": "orchestrator", "run.task_id": f"scan:{repo.name}", "shards": len(agents)},
+        )
+        try:
+            code = export_otlp(
+                collector.spans,
+                endpoint=otel_endpoint,
+                extra_resource={"run.task_id": f"scan:{repo.name}", "gen_ai.model": model},
+            )
+            print(f"  链路已导出: {len(collector.spans)} span → HTTP {code}")
+        except Exception as exc:  # 观测不能阻断主流程
+            print(f"  ⚠️ 链路导出失败（不影响扫描结果）: {exc}")
 
     report = merge_results(run_res.task_id, run_res.results)
     print(f"  归并：facts={len(report.facts)} 冲突={len(report.conflicts)} 未裁决={report.unresolved}")

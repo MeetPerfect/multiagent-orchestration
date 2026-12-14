@@ -40,6 +40,7 @@ async def main() -> None:
     parser.add_argument("--db", default=":memory:", help="幂等库路径，默认内存")
     parser.add_argument("--trace-out", default="", help="span 落盘 JSONL 路径")
     parser.add_argument("--runs", type=int, default=1, help="重复执行次数，验证幂等")
+    parser.add_argument("--otel-endpoint", default="", help="OTLP/HTTP 地址，如 http://127.0.0.1:4318")
     args = parser.parse_args()
 
     store = SqliteResultStore(args.db) if args.db != "none" else NullResultStore()
@@ -77,8 +78,19 @@ async def main() -> None:
     print("\n=== merge ===")
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
 
+    collector.root_span("orchestrator.fanout", {"agent_role": "orchestrator", "task_id": run.task_id})
     print("\n=== trace ===")
     print(json.dumps(collector.summary(), ensure_ascii=False, indent=2))
+
+    if args.otel_endpoint:
+        from .otel import export_otlp
+
+        code = export_otlp(
+            collector.spans,
+            endpoint=args.otel_endpoint,
+            extra_resource={"run.task_id": run.task_id},
+        )
+        print(f"\nOTLP 导出 {len(collector.spans)} span → HTTP {code}（trace {collector.trace_id}）")
     store.close()
 
 

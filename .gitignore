@@ -8,3 +8,6 @@ poc/*.db-shm
 .env
 targets/
 reports/
+# OTel Collector 二进制与落盘产物（体积大，不进仓库）
+tools/
+poc/out/
