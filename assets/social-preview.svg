@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="Estuary — sharded agent orchestration">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0B1220"/>
+      <stop offset="0.55" stop-color="#0F1B2E"/>
+      <stop offset="1" stop-color="#131A3A"/>
+    </linearGradient>
+    <linearGradient id="flow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="0.5" stop-color="#3B82F6"/>
+      <stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3B82F6" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#3B82F6" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1.5" fill="#FFFFFF" fill-opacity="0.06"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#dots)"/>
+  <ellipse cx="640" cy="300" rx="520" ry="260" fill="url(#glow)"/>
+  <g transform="translate(340 236) scale(2.7)">
+    <g fill="none" stroke="url(#flow)" stroke-width="3" stroke-linecap="round">
+      <path d="M6 13 H18 Q26 13 30 29.4"/>
+      <path d="M6 25.5 H20 Q28 25.5 30 31.4"/>
+      <path d="M6 38.5 H20 Q28 38.5 30 32.6"/>
+      <path d="M6 51 H18 Q26 51 30 34.6"/>
+    </g>
+    <path d="M29.4 28.6 C40 28.4 51 26.9 58 26.1 C60.6 25.8 62 27.6 62 29.8 L62 34.2 C62 36.4 60.6 38.2 58 37.9 C51 37.1 40 35.6 29.4 35.4 Z" fill="url(#flow)"/>
+    <text x="76" y="42.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="30" font-weight="600" letter-spacing="-0.6" fill="#F8FAFC">Estuary</text>
+  </g>
+  <text x="640" y="500" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="26" fill="#8FA6C4" letter-spacing="0.2">Sharded agent orchestration with arbitrable merging</text>
+</svg>

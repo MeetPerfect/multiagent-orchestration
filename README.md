@@ -1,10 +1,17 @@
-# Estuary
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg">
+    <img src="./assets/logo.svg" alt="Estuary" width="300">
+  </picture>
+</p>
 
-**分片并行的 agent 编排，带可裁决的归并。**
+<p align="center"><strong>分片并行的 agent 编排，带可裁决的归并。</strong></p>
 
-[![ci](https://github.com/MeetPerfect/multiagent-orchestration/actions/workflows/ci.yml/badge.svg)](https://github.com/MeetPerfect/multiagent-orchestration/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/tests-194%20passed-brightgreen.svg)](#当前状态)
-[![python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](#快速开始)
+<p align="center">
+  <a href="https://github.com/MeetPerfect/multiagent-orchestration/actions/workflows/ci.yml"><img src="https://github.com/MeetPerfect/multiagent-orchestration/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
+  <a href="#当前状态"><img src="https://img.shields.io/badge/tests-208%20passed-brightgreen.svg" alt="tests"></a>
+  <a href="#快速开始"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="python"></a>
+</p>
 
 > 河口：多条支流各自奔流，最终汇入一处、由同一片水面裁决彼此的轻重。
 > 扇出不是目的，把散落的结论收拢成一个能签字的结果才是。
@@ -19,7 +26,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 单测 | **194 个用例全绿** |
+| 单测 | **208 个用例全绿** |
 | CI | unittest + 回归回放（回退即失败）+ 真实模型 golden 回放（离线）+ 跨进程 traceparent 验收 |
 | 真实模型 | 已接入（OpenAI 兼容中转，`gpt-5.6`），真实代码库跑通 |
 | 真实验证 | SimCRUD（43 文件 / 3339 行）、xiaohongshu（463 文件 / 29244 行） |
