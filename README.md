@@ -2,6 +2,10 @@
 
 **分片并行的 agent 编排，带可裁决的归并。**
 
+[![ci](https://github.com/MeetPerfect/multiagent-orchestration/actions/workflows/ci.yml/badge.svg)](https://github.com/MeetPerfect/multiagent-orchestration/actions/workflows/ci.yml)
+[![tests](https://img.shields.io/badge/tests-194%20passed-brightgreen.svg)](#当前状态)
+[![python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](#快速开始)
+
 > 河口：多条支流各自奔流，最终汇入一处、由同一片水面裁决彼此的轻重。
 > 扇出不是目的，把散落的结论收拢成一个能签字的结果才是。
 
