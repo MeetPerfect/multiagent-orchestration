@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -56,10 +57,17 @@ class Span:
 class SpanCollector:
     """把事件流收集成 span，可落 JSONL 供离线分析。"""
 
-    def __init__(self, out_path: str | os.PathLike | None = None) -> None:
+    def __init__(
+        self,
+        out_path: str | os.PathLike | None = None,
+        context: TraceContext | None = None,
+    ) -> None:
+        # 传 context 表示"本进程是上游链路的一环"：沿用上游 trace_id，
+        # 本进程的 root span 把上游 span 当父亲，跨进程调用才串得起来
         self.spans: list[Span] = []
-        self.trace_id = _trace_id()
+        self.trace_id = context.trace_id if context else _trace_id()
         self.root_span_id = _span_id()
+        self.parent_span_id = context.span_id if context else None
         self._out = Path(out_path) if out_path else None
 
     def _emit(self, span: Span) -> None:
@@ -76,7 +84,7 @@ class SpanCollector:
             name=event.get("span", "agent.unknown.step"),
             trace_id=self.trace_id,
             span_id=_span_id(),
-            parent_span_id=self.root_span_id,
+            parent_span_id=self.parent_span_id or self.root_span_id,
             start_ns=time.time_ns() - int(event.get("elapsed_ms", 0)) * 1_000_000,
             attributes={"event": event.get("event"), **attrs},
         )
@@ -111,3 +119,53 @@ def traceparent(trace_id: str, span_id: str, sampled: bool = True) -> str:
     """构造透传给下游的 traceparent 头。"""
     flags = "01" if sampled else "00"
     return f"00-{trace_id}-{span_id}-{flags}"
+
+# ---------------------------------------------------------------------------
+# W3C traceparent 透传：MQ / HTTP 跨进程场景用
+# ---------------------------------------------------------------------------
+TRACEPARENT_RE = re.compile(
+    r"^(?P<version>[0-9a-f]{2})-(?P<trace_id>[0-9a-f]{32})-(?P<span_id>[0-9a-f]{16})-(?P<flags>[0-9a-f]{2})$"
+)
+
+
+class InvalidTraceparent(ValueError):
+    pass
+
+
+@dataclass
+class TraceContext:
+    """从 traceparent 里解出来的上游上下文。
+
+    span_id 是**上游自己那个 span** 的 id，对本端来说就是 parent_span_id。
+    """
+
+    trace_id: str
+    span_id: str
+    sampled: bool = True
+    tracestate: str | None = None
+
+    def header(self) -> str:
+        return traceparent(self.trace_id, self.span_id, self.sampled)
+
+
+def parse_traceparent(header: str | None, tracestate: str | None = None) -> TraceContext | None:
+    """解析 traceparent。None 表示没有上下文（本端新起一条 trace）。
+
+    按 W3C 规范校验：格式必须匹配、trace_id 与 span_id 不能全零；
+    版本非 00 时仍按 00 的字段布局解析（规范要求向前兼容，不能直接丢）。
+    """
+    if not header:
+        return None
+    m = TRACEPARENT_RE.match(header.strip().lower())
+    if not m:
+        raise InvalidTraceparent(f"traceparent 格式非法: {header!r}")
+    trace_id = m.group("trace_id")
+    span_id = m.group("span_id")
+    if set(trace_id) == {"0"} or set(span_id) == {"0"}:
+        raise InvalidTraceparent("trace_id/span_id 不能全为 0")
+    return TraceContext(
+        trace_id=trace_id,
+        span_id=span_id,
+        sampled=bool(int(m.group("flags"), 16) & 0x01),
+        tracestate=tracestate,
+    )

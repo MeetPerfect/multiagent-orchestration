@@ -104,6 +104,25 @@ Orchestrator(agents, store, config, gate=RecordingGate(your_gate))
 - 拒绝结果**不写幂等库**——补批后重跑能正常执行，不会一直读到旧拒绝
 - `RecordingGate` 记录每次请求与决定，可直接落审计日志
 
+## 跨进程扇出与 traceparent 透传
+
+本地 `asyncio.gather` 换成真进程时，最容易丢的是链路：消息头没带、重投时被清掉、
+回传时又新起一条 trace。`mq.py` + `worker.py` + `dispatch.py` 把这条链做完整了。
+
+```python
+q = SQLiteQueue("q.db")
+dispatcher = MQDispatcher(q, config=DispatchConfig(task_topic="scan", result_topic="results"))
+report = await dispatcher.run("scan:repo", subtasks)   # 每条消息头带 traceparent
+```
+
+- **at-least-once**：`consume` 只置 inflight，`ack` 才删；可见性超时自动重投
+- **重投保留头部**：`nack(requeue=True)` 不动 headers，重试的 span 仍挂在同一个父下
+- **脏头部不丢消息**：traceparent 非法时新起 trace 并打 `trace.invalid_parent=true`，可观测性不能成为可用性的前提
+- **死信保留链路头**：进 dead 的消息照样带 traceparent，事后能对着 trace 查
+
+验收脚本：`PYTHONPATH=src python3 examples/mq_demo.py --tasks 3`，真起 3 个子进程，
+校验同一条 trace、父子关系、往返回调链，不满足退出码 1。
+
 ## 成本上限（日预算）
 
 `quota.py` 管"同时跑多少"，`ledger.py` 管"一天总共能烧多少"。落盘到 SQLite，重启不清零：

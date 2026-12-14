@@ -1,0 +1,153 @@
+"""跨进程消息队列（SQLite 落盘），用来验证 traceparent 能不能穿透进程边界。
+
+为什么用 SQLite 而不是内存队列：内存队列测不出"序列化 → 落盘 → 另一进程读出"
+这条链上的丢失点。真实 MQ（Kafka/RabbitMQ）的消息头也是这么走的，中间任何一环
+没把 header 带上，父 span 就断了，日志里只能看到一堆孤立 trace。
+
+接口刻意做成 at-least-once：`consume` 取出不删，`ack` 才删；
+失败要 `nack(requeue=True)`，重投时必须原样带回头部——这是最容易漏的一点。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class Message:
+    id: int
+    topic: str
+    payload: dict[str, Any]
+    headers: dict[str, str] = field(default_factory=dict)
+    attempts: int = 0
+
+    def traceparent(self) -> str | None:
+        return self.headers.get("traceparent")
+
+    def tracestate(self) -> str | None:
+        return self.headers.get("tracestate")
+
+
+class SQLiteQueue:
+    """单文件队列，够用来做跨进程测试与本地压测。"""
+
+    def __init__(self, path: str = ":memory:") -> None:
+        self._conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS messages (
+                id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                topic    TEXT NOT NULL,
+                payload  TEXT NOT NULL,
+                headers  TEXT NOT NULL DEFAULT '{}',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                state    TEXT NOT NULL DEFAULT 'ready',
+                visible_at REAL NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            )
+            """
+        )
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    # ------------------------------------------------------------------
+    def publish(
+        self,
+        topic: str,
+        payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        *,
+        delay_s: float = 0.0,
+    ) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO messages (topic, payload, headers, state, visible_at, created_at)"
+            " VALUES (?, ?, ?, 'ready', ?, ?)",
+            (
+                topic,
+                json.dumps(payload, ensure_ascii=False),
+                json.dumps(headers or {}, ensure_ascii=False),
+                time.time() + max(0.0, delay_s),
+                time.time(),
+            ),
+        )
+        self._conn.commit()
+        return int(cur.lastrowid)
+
+    def consume(self, topic: str, *, visibility_s: float = 30.0) -> Message | None:
+        """取一条并置为 inflight；到期未 ack 会被重新投递（at-least-once）。"""
+        now = time.time()
+        self._conn.execute(
+            "UPDATE messages SET state='ready' WHERE state='inflight' AND visible_at < ?",
+            (now,),
+        )
+        row = self._conn.execute(
+            "SELECT id, payload, headers, attempts FROM messages"
+            " WHERE topic=? AND state='ready' AND visible_at <= ? ORDER BY id LIMIT 1",
+            (topic, now),
+        ).fetchone()
+        if row is None:
+            self._conn.commit()
+            return None
+        msg_id, payload, headers, attempts = row
+        self._conn.execute(
+            "UPDATE messages SET state='inflight', attempts=attempts+1, visible_at=? WHERE id=?",
+            (now + visibility_s, msg_id),
+        )
+        self._conn.commit()
+        return Message(
+            id=int(msg_id),
+            topic=topic,
+            payload=json.loads(payload),
+            headers=json.loads(headers or "{}"),
+            attempts=int(attempts) + 1,
+        )
+
+    def ack(self, msg_id: int) -> None:
+        self._conn.execute("DELETE FROM messages WHERE id=?", (msg_id,))
+        self._conn.commit()
+
+    def nack(self, msg_id: int, *, requeue: bool = True, delay_s: float = 0.0) -> None:
+        if requeue:
+            self._conn.execute(
+                "UPDATE messages SET state='ready', visible_at=? WHERE id=?",
+                (time.time() + max(0.0, delay_s), msg_id),
+            )
+        else:
+            self._conn.execute(
+                "UPDATE messages SET state='dead' WHERE id=?", (msg_id,)
+            )
+        self._conn.commit()
+
+    def stats(self, topic: str | None = None) -> dict[str, int]:
+        sql = "SELECT state, COUNT(*) FROM messages"
+        args: tuple[Any, ...] = ()
+        if topic:
+            sql += " WHERE topic=?"
+            args = (topic,)
+        rows = self._conn.execute(sql + " GROUP BY state", args).fetchall()
+        return {state: int(n) for state, n in rows}
+
+    def dead_letters(self, topic: str | None = None) -> list[Message]:
+        sql = "SELECT id, topic, payload, headers, attempts FROM messages WHERE state='dead'"
+        args: tuple[Any, ...] = ()
+        if topic:
+            sql += " AND topic=?"
+            args = (topic,)
+        rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
+        return [
+            Message(
+                id=int(r[0]),
+                topic=r[1],
+                payload=json.loads(r[2]),
+                headers=json.loads(r[3] or "{}"),
+                attempts=int(r[4]),
+            )
+            for r in rows
+        ]

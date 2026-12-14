@@ -22,3 +22,5 @@ jobs:
         run: PYTHONPATH=src python -m orchestra.replay
       - name: 真实模型 golden 回放（离线，不需要 key）
         run: PYTHONPATH=src python -m orchestra.live_replay --verbose
+      - name: 跨进程 traceparent 透传（真起子进程）
+        run: PYTHONPATH=src python examples/mq_demo.py --tasks 3 --work-s 0.1
