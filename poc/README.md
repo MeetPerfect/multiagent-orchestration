@@ -1,7 +1,11 @@
 # poc —— 多智能体编排最小骨架
 
 零第三方依赖，Python 3.11+ 直接跑。目标不是做框架，而是把落地 checklist 里
-最容易漏的四件事先写成可验证的代码：**幂等、三级预算、可重试退避、失败降级**。
+最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
+断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
+
+194 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+实测数据见仓库根 README。
 
 ## 快速开始
 
@@ -11,7 +15,9 @@ PYTHONPATH=src python3 -m orchestra.cli --runs 2          # 跑两次，第二�
 PYTHONPATH=src python3 -m orchestra.cli --db ./run.db    # 幂等库落盘，跨进程也生效
 PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与基线比对
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
-python3 -m unittest discover -s tests -v                 # 127 个用例
+PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
+PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
+python3 -m unittest discover -s tests -v                 # 194 个用例
 ```
 
 预期：CLI 第一次 `total_tokens=1520`、`wall_ms≈151`；第二次 `total_tokens=0`，全部 `from_cache=true`。
@@ -218,13 +224,20 @@ src/orchestra/
   tools.py         工具注册表 + 角色白名单 + 预算计数 + 不可信输出包装
   credentials.py   按任务签发凭证：scope / 有效期 / task_id 三重校验
   quota.py         并发配额：租户在途上限、子任务数上限，超限拒绝而非排队
+  ledger.py        租户×天 token 账本（SQLite 落盘），入口检查 + 实际记账
+  mq.py            SQLite 队列：at-least-once、可见性超时、死信，消息头随消息落盘
+  worker.py        独立进程消费者，从消息头续上 trace，结果回传同样带头
+  dispatch.py      MQDispatcher：投递子任务并回收结果，语义对齐 Orchestrator.run
+  live_replay.py   真实模型 golden 回放：状态 / token 记账 / 关键结论 / 冲突数
+  render_html.py   报告渲染：HTML 全量转义 + CSV 公式注入中和
   llm.py           OpenAI 兼容客户端 + LLMAgent，HTTP 错误映射到可重试/致命
   tracing.py       agent.{role}.{step} span、W3C traceparent、可选 OTel 桥接
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             127 个用例，覆盖下面判据
+tests/             194 个用例，覆盖下面判据
 fixtures/          regression.jsonl（12 个用例）+ baseline.json（快照）
-examples/          live_run.py（接真实模型，不在 CI 跑）
+                   live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
+examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py
 ```
 
 ## 已通过的判据
@@ -254,7 +267,7 @@ examples/          live_run.py（接真实模型，不在 CI 跑）
 
 ## 未做（下一步）
 
-- 选定真实场景（代码库分片排查 / 多源资料检索成稿），回归集换成真实样本
-- 接真实模型跑出真实基线数据，替代 FakeAgent 数字
-- OTel Collector 实际导出与看板联调
-- 模型输出进下游 sink（HTML/SQL/shell）的转义与参数化
+- OTel Collector 实际导出与看板联调（换了 `opentelemetry-sdk` 会自动桥接，缺端到端验证）
+- 审批闸门接真实入口（IM / 邮件回调），接口已定，缺真实实现
+- findings 质量抽检：真实结论尚无人工标注，准确率未知
+- 换 Kafka / RabbitMQ 时把 `mq.py` 换掉即可，`dispatch.py` 的语义不用动

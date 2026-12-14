@@ -1,35 +1,101 @@
 # multiagent-orchestration
 
-多智能体编排的学习与落地仓库：先把拓扑、框架选型和生产落地规范写成文档，
-再用一个零第三方依赖的 Python PoC 把最容易漏的工程问题写成可验证的代码。
+多智能体编排的学习与落地仓库：先把拓扑、框架选型和生产规范写成文档，
+再用一个**零第三方依赖**的 Python PoC 把最容易漏的工程问题写成可验证的代码，
+最后在**真实仓库 + 真实模型**上跑出可对比的数据。
 
-当前状态：`poc/` 已实现扇出-汇聚、三级预算、幂等、退避重试、冲突裁决、
-断点续跑、并发配额、工具白名单与按任务凭证、高危操作审批、回归回放与看板指标，
-123 个用例，CI 跑 unittest + 回归回放。真实场景与真实模型基线还在推进中，
-进度见 [任务进度清单](./任务进度清单.md)。
+不做框架，只回答一个问题：**什么情况下多智能体真的比单 agent 划算，代价是什么。**
+
+## 当前状态
+
+| 项 | 状态 |
+|---|---|
+| 单测 | **194 个用例全绿** |
+| CI | unittest + 回归回放（回退即失败）+ 真实模型 golden 回放（离线）+ 跨进程 traceparent 验收 |
+| 真实模型 | 已接入（OpenAI 兼容中转，`gpt-5.6`），真实代码库跑通 |
+| 真实验证 | SimCRUD（43 文件 / 3339 行）、xiaohongshu（463 文件 / 29244 行） |
+| 进度 | 见 [任务进度清单](./任务进度清单.md) |
+
+## 核心结论（都被数据支撑，不是观点）
+
+**1. 编排收益 = 子任务独立 × 失败可恢复 × 结果可裁决。** 三者缺一，多智能体只是把延迟和 token 叠上去，质量不涨。
+
+**2. 扇出的硬收益来自"墙钟 ≈ 最慢分支"和"上下文不累积"。** 真实代码库实测：
+
+| 目标 | 规模 | 扇出 | 单 agent | 差异 |
+|---|---|---|---|---|
+| SimCRUD（Go） | 3 片 / 3339 行 | 14,259 token / 48.9 s | 23,432 token / 77.9 s | **token −39%，墙钟 −37%** |
+| xiaohongshu（Java） | 12 片 / 29,244 行 | 255,370 token / 205.7 s（并发 3） | 估算约 1.6M token，实测不可行 | **串行累计 1174 s → 5.7× 提速** |
+
+单 agent 贵在上下文串行累积：第 2、3 片的输入里带着前面全部代码。规模一大，"贵"就变成"跑不动"。
+
+**3. 辩论/评审聚合的收益弱于宣传。** MoA 论文在 AlpacaEval 2.0 上 65.1% 超过 GPT-4o 的 57.5%，
+但后续 Self-MoA 发现"同一个强模型多采样再聚合"反而更好 6.6%，说明多样性可能只是采样噪声。
+所以"多 agent 辩论"不是默认选项，而是要 A/B 验证的假设。
+
+## 功能清单
+
+**执行与容错**：扇出-汇聚、异常收敛成 `SubtaskResult`（单分支不炸整池）、三级预算（token/墙钟/工具调用）、幂等键 + SQLite 主键、仅可重试错误的指数退避、run 级断点续跑、并发配额（拒绝不排队）、租户日预算账本。
+
+**协作与安全**：工具白名单、按任务签发凭证（scope/有效期/撤销/跨任务）、高危操作审批闸门（fail-closed + 审计）、不可信工具输出包装、模型输出进 HTML/CSV 的 sink 转义与公式注入中和。
+
+**可观测与评测**：`agent.{role}.{step}` span、W3C traceparent 跨进程透传（队列 + 独立 worker 进程 + 重投/死信）、四指标看板（失败率/降级率/冲突率/成本 p50-p95）、12 例离线回归集 + 3 片真实输出 golden 回放、基线快照与回退阈值。
+
+**归并**：置信度加权多数票、平票标记未裁决、同文件 5 行容差聚类（相邻行不同措辞记为"互相印证"而非冲突）。
 
 ## 文档阅读顺序
 
-1. [多智能体编排 · 拓扑与协作范式](./多智能体编排-拓扑与协作范式.md) —— 先建立概念框架
-2. [多智能体编排框架横向对比](./多智能体编排框架横向对比.md) —— 6 框架 × 8 维度
-3. [多智能体编排生产落地 Checklist](./多智能体编排生产落地-checklist.md) —— 通信/状态/可靠性/成本/可观测/安全
-4. [任务进度清单](./任务进度清单.md) —— 各阶段完成度与下一步
-5. `docs/adr/` —— 架构决策记录
+1. [拓扑与协作范式](./多智能体编排-拓扑与协作范式.md) —— 四种拓扑的并发度、延迟、成本、失败模式
+2. [框架横向对比](./多智能体编排框架横向对比.md) —— 6 框架 × 8 维度（版本按 PyPI/npm 元数据核对）
+3. [生产落地 Checklist](./多智能体编排生产落地-checklist.md) —— 通信/状态/可靠性/成本/可观测/安全
+4. [任务进度清单](./任务进度清单.md) —— 7 个阶段的完成度与下一步
+5. [docs/adr/](./docs/adr/) —— 架构决策记录（当前：暂不引入 LangGraph / Temporal，附 5 条复核触发条件）
 
-## PoC 快速开始
+## 快速开始
 
 ```bash
 cd poc
-PYTHONPATH=src python3 -m orchestra.cli --runs 2   # 跑两次，第二次应全部命中缓存
-PYTHONPATH=src python3 -m orchestra.replay        # 回归回放，与基线比对
-python3 -m unittest discover -s tests -v          # 123 个用例
+python3 -m unittest discover -s tests -v          # 194 个用例，零依赖
+PYTHONPATH=src python3 -m orchestra.cli --runs 2  # 跑两次，第二次全部命中缓存
+PYTHONPATH=src python3 -m orchestra.replay        # 回归回放，回退则退出码 1
+PYTHONPATH=src python3 -m orchestra.live_replay   # 真实输出 golden 回放，不联网
+PYTHONPATH=src python3 examples/mq_demo.py --tasks 3   # 跨进程 traceparent 验收
 ```
 
-详细说明、设计取舍和已通过的判据见 [poc/README.md](./poc/README.md)。
+接真实模型（任意 OpenAI 兼容端点）：
+
+```bash
+set -a && . ../.env && set +a
+PYTHONPATH=src python3 examples/live_scan.py --repo ../targets/SimCRUD --shards 3 --dry-run
+PYTHONPATH=src python3 examples/live_scan.py --repo ../targets/SimCRUD --shards 3
+PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --out report.html
+```
+
+## 目录
+
+```
+├── 三份方法论文档 + 任务进度清单
+├── docs/adr/                架构决策记录
+└── poc/
+    ├── src/orchestra/       编排层（orchestrator/merger/budget/idempotency/...）
+    ├── tests/               194 个用例
+    ├── fixtures/            回归集 + 真实模型 golden 录制
+    └── examples/            live_run / live_scan / record_live / mq_demo
+```
+
+模块级说明见 [poc/README.md](./poc/README.md)。
+
+## 踩过的坑（都在代码里修掉了）
+
+| 坑 | 表现 | 修法 |
+|---|---|---|
+| 中转 WAF 拦默认 UA | `Python-urllib` 的请求必回 502，短请求偶尔能过，看起来像上游限流 | 显式设置 `User-Agent` |
+| 中转软拦截页冒充成功 | HTTP 200 + "反蒸馏"声明 + 全零 usage，被当正常结果收下，静默污染结论 | 识别文案/零 usage，抛 `RELAY_BLOCKED` 走重试 |
+| 行号偏移导致重复计数 | 同一处缺陷被两个分支在相邻行各报一次 | 同文件 5 行容差聚类，记 `agreements` |
+| 单 agent 基线在规模上不可行 | 12 片累计上下文推到百万 token 级 | `--no-single`，把规模上限本身当成结论 |
+| 重投丢 traceparent | 重试后的 span 各自成新 trace，排障对不上号 | `nack(requeue=True)` 不动 headers |
 
 ## 参与讨论
 
-- 待办与改进建议走 [Issues](https://github.com/MeetPerfect/multiagent-orchestration/issues)，
-  每条都写了背景、建议和验收标准。
-- 还没拍板的设计问题走 [Discussions](https://github.com/MeetPerfect/multiagent-orchestration/discussions)，
-  结论沉淀后转成 ADR 或 Issue 落地。
+- 改进建议走 [Issues](https://github.com/MeetPerfect/multiagent-orchestration/issues)，每条带背景、建议与验收标准
+- 没拍板的设计问题走 [Discussions](https://github.com/MeetPerfect/multiagent-orchestration/discussions)，结论沉淀成 ADR 或 Issue
