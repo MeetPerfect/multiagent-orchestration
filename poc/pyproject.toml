@@ -9,7 +9,8 @@ dependencies = []
 otel = ["opentelemetry-sdk>=1.27"]
 
 [project.scripts]
-orchestra-demo = "orchestra.cli:main"
+orchestra-demo = "orchestra.cli:cli"
+orchestra-replay = "orchestra.replay:cli"
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -94,5 +94,10 @@ async def main() -> None:
     store.close()
 
 
-if __name__ == "__main__":
+def cli() -> None:
+    """console script 入口：同步包装 async main。"""
     asyncio.run(main())
+
+
+if __name__ == "__main__":
+    cli()
