@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/MeetPerfect/multiagent-orchestration/actions/workflows/ci.yml"><img src="https://github.com/MeetPerfect/multiagent-orchestration/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
-  <a href="#当前状态"><img src="https://img.shields.io/badge/tests-208%20passed-brightgreen.svg" alt="tests"></a>
+  <a href="#当前状态"><img src="https://img.shields.io/badge/tests-210%20passed-brightgreen.svg" alt="tests"></a>
   <a href="#快速开始"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="python"></a>
 </p>
 
@@ -26,8 +26,8 @@
 
 | 项 | 状态 |
 |---|---|
-| 单测 | **208 个用例全绿** |
-| CI | unittest + 回归回放（回退即失败）+ 真实模型 golden 回放（离线）+ 跨进程 traceparent 验收 |
+| 单测 | **210 个用例全绿**（Python 3.11 / 3.12 / 3.13 三档矩阵） |
+| CI | 3.11/3.12/3.13 矩阵跑 unittest + 回归回放（回退即失败）+ golden 回放（离线）+ 跨进程 traceparent 验收；另有 lint（ruff，暂不阻断）、覆盖率（只报告）、安装冒烟 |
 | 真实模型 | 已接入（OpenAI 兼容中转，`gpt-5.6`），真实代码库跑通 |
 | 真实验证 | SimCRUD（43 文件 / 3339 行）、xiaohongshu（463 文件 / 29244 行） |
 | 进度 | 见 [任务进度清单](./任务进度清单.md) |
@@ -71,11 +71,19 @@
 
 ```bash
 cd poc
-python3 -m unittest discover -s tests -v          # 194 个用例，零依赖
+python3 -m unittest discover -s tests -v          # 210 个用例，零依赖
 PYTHONPATH=src python3 -m orchestra.cli --runs 2  # 跑两次，第二次全部命中缓存
 PYTHONPATH=src python3 -m orchestra.replay        # 回归回放，回退则退出码 1
 PYTHONPATH=src python3 -m orchestra.live_replay   # 真实输出 golden 回放，不联网
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3   # 跨进程 traceparent 验收
+```
+
+也可以装成命令（`orchestra-demo` / `orchestra-replay`）：
+
+```bash
+pip install ./poc
+orchestra-demo --runs 2        # 等价于 PYTHONPATH=src python3 -m orchestra.cli --runs 2
+cd poc && orchestra-replay     # fixtures 路径相对 poc/，要在该目录下跑
 ```
 
 接真实模型（任意 OpenAI 兼容端点）：
@@ -94,7 +102,7 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 ├── docs/adr/                架构决策记录
 └── poc/
     ├── src/orchestra/       编排层（orchestrator/merger/budget/idempotency/...）
-    ├── tests/               194 个用例
+    ├── tests/               210 个用例
     ├── fixtures/            回归集 + 真实模型 golden 录制
     └── examples/            live_run / live_scan / record_live / mq_demo
 ```
