@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 from .agents import Agent
-from .approval import ApprovalGate, ApprovalDenied, build_request, request_approval
+from .approval import ApprovalDenied, ApprovalGate, build_request, request_approval
 from .budget import Budget, BudgetLimits
 from .checkpoint import CheckpointStore, RunState
 from .errors import BudgetExceeded, OrchestrationError
@@ -166,7 +166,7 @@ class Orchestrator:
                     lambda: self._invoke(subtask, budget),
                     self.config.retry,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 return self._fail(
                     task_id,
                     subtask,
@@ -181,7 +181,7 @@ class Orchestrator:
                 return self._fail(task_id, subtask, Status.FAILED, exc, started, budget)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # 编程错误，不重试
+            except Exception as exc:  # noqa: BLE001 分支任意异常都转失败结果，不让一条链炸全崩
                 return self._fail(
                     task_id,
                     subtask,

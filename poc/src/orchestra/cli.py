@@ -8,7 +8,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from pathlib import Path
 
 from .agents import FakeAgent
 from .budget import BudgetLimits

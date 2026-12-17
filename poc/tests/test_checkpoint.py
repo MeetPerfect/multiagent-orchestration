@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -18,7 +19,7 @@ from orchestra.orchestrator import Orchestrator, OrchestratorConfig
 class FlakyOnceAgent(FakeAgent):
     """第一次调用失败，之后成功——模拟进程崩在某个分支上。"""
 
-    failed: set[str] = set()
+    failed: ClassVar[set[str]] = set()
 
     async def run(self, subtask, budget):  # type: ignore[override]
         if subtask.id == "b" and subtask.id not in FlakyOnceAgent.failed:
@@ -60,7 +61,7 @@ class TestResume(unittest.IsolatedAsyncioTestCase):
         checkpoint = SqliteCheckpointStore()
 
         class Counting(FakeAgent):
-            calls: list[str] = []
+            calls: ClassVar[list[str]] = []
 
             async def run(self, subtask, budget):  # type: ignore[override]
                 Counting.calls.append(subtask.id)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import sys
 import unittest
 from pathlib import Path
@@ -11,7 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from orchestra.agents import FakeAgent
 from orchestra.budget import BudgetLimits
-from orchestra.errors import FatalError, RetryableError
 from orchestra.idempotency import NullResultStore, SqliteResultStore
 from orchestra.models import Status, Subtask, SubtaskKind
 from orchestra.orchestrator import Orchestrator, OrchestratorConfig

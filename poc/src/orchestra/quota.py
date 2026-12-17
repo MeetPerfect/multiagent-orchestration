@@ -7,9 +7,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
-from typing import AsyncIterator
+from dataclasses import dataclass
 
 from .errors import OrchestrationError
 
@@ -68,7 +68,7 @@ class QuotaManager:
                 await asyncio.wait_for(sem.acquire(), timeout=timeout_s)
             else:
                 await sem.acquire()
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise QuotaExceeded(
                 f"租户 {tenant} 等待名额超时 {timeout_s}s", code="QUOTA_TIMEOUT"
             ) from exc

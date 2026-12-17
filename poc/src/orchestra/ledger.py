@@ -17,7 +17,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, datetime
 
 from .quota import QuotaExceeded
 
@@ -31,7 +31,7 @@ class LedgerConfig:
 
 
 def _today() -> str:
-    return datetime.now(timezone.utc).date().isoformat()
+    return datetime.now(UTC).date().isoformat()
 
 
 class TokenLedger:

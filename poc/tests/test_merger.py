@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from orchestra.merger import TIE_MARGIN, cluster_keys, merge_results
+from orchestra.merger import cluster_keys, merge_results
 from orchestra.models import Status, SubtaskResult
 
 

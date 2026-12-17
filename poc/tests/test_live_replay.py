@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from orchestra.budget import Budget, BudgetLimits
 from orchestra.live_replay import (
-    Recording,
     RecordedAgent,
+    Recording,
     load_expectations,
     load_recordings,
     replay,

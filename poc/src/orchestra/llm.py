@@ -13,8 +13,9 @@ import json
 import math
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, ClassVar
 
 from .agents import AgentOutput
 from .budget import Budget
@@ -39,7 +40,9 @@ class OpenAICompatClient:
     生产替换点：retry 由编排层统一做，这里只管单次调用语义。
     """
 
-    RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
+    RETRYABLE_STATUS: ClassVar[frozenset[int]] = frozenset(
+        {408, 409, 425, 429, 500, 502, 503, 504}
+    )
 
     def __init__(
         self,
@@ -128,7 +131,7 @@ def _extract_error(raw: bytes) -> str:
     try:
         data = json.loads(raw)
         return str(data.get("error", {}).get("message", data))[:300]
-    except Exception:
+    except Exception:  # noqa: BLE001 错误体解析失败时回退原文，任意解析异常都走兜底
         return raw.decode("utf-8", "replace")[:300]
 
 
@@ -190,8 +193,7 @@ def parse_structured(text: str) -> tuple[str, list[dict[str, Any]]]:
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.strip("`")
-        if cleaned.startswith("json"):
-            cleaned = cleaned[4:]
+        cleaned = cleaned.removeprefix("json")
     try:
         obj = json.loads(cleaned)
     except json.JSONDecodeError:

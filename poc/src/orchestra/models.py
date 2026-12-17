@@ -93,7 +93,7 @@ class SubtaskResult:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "SubtaskResult":
+    def from_dict(cls, data: dict[str, Any]) -> SubtaskResult:
         return cls(
             subtask_id=data["subtask_id"],
             status=Status(data["status"]),

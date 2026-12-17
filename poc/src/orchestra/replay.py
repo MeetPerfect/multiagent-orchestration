@@ -24,8 +24,8 @@ from .orchestrator import Orchestrator, OrchestratorConfig
 from .quota import QuotaConfig, QuotaExceeded, QuotaManager
 from .regression import (
     Case,
-    common_subset,
     SuiteMetrics,
+    common_subset,
     compare,
     load_baseline,
     load_cases,
@@ -127,7 +127,7 @@ def build_gate(case: Case):
 
 
 def _case_limits(case: Case) -> BudgetLimits:
-    defaults = dict(tokens=8_000, seconds=2.0, tool_calls=12)
+    defaults = {"tokens": 8_000, "seconds": 2.0, "tool_calls": 12}
     defaults.update(case.limits)
     return BudgetLimits(**defaults)
 

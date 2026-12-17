@@ -33,7 +33,7 @@ def run_worker(queue: str, spans: str, *, max_n: int, topic: str = "scan", extra
         sys.executable, "-m", "orchestra.worker",
         "--queue", queue, "--topic", topic, "--spans", spans, "--max", str(max_n),
     ] + (extra or [])
-    return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120)
+    return subprocess.run(cmd, check=False, capture_output=True, text=True, env=env, timeout=120)
 
 
 def read_spans(path: str) -> list[dict]:
@@ -227,6 +227,7 @@ class TestDispatcher(unittest.TestCase):
 
     def test_dispatcher_publishes_with_traceparent_and_collects(self):
         import asyncio
+
         from orchestra.dispatch import DispatchConfig, MQDispatcher
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,6 +259,7 @@ class TestDispatcher(unittest.TestCase):
 
     def test_dispatcher_reports_missing_on_timeout(self):
         import asyncio
+
         from orchestra.dispatch import DispatchConfig, MQDispatcher
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -270,6 +272,7 @@ class TestDispatcher(unittest.TestCase):
 
     def test_dispatcher_empty_subtasks_short_circuits(self):
         import asyncio
+
         from orchestra.dispatch import MQDispatcher
 
         with tempfile.TemporaryDirectory() as tmp:

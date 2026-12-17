@@ -104,7 +104,7 @@ def cluster_keys(keys: list[str], tolerance: int = LINE_TOLERANCE) -> dict[str, 
         groups.setdefault((prefix, file), []).append((line, key))
 
     mapping = {key: key for key in keys if key not in parsed}
-    for _, items in groups.items():
+    for items in groups.values():
         items.sort()
         cluster_start = items[0]
         prev = items[0][0]

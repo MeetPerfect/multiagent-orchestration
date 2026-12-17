@@ -48,7 +48,7 @@ class RunState:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "RunState":
+    def from_dict(cls, data: dict[str, Any]) -> RunState:
         return cls(
             task_id=data["task_id"],
             status=data.get("status", "running"),

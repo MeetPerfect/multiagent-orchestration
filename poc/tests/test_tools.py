@@ -72,14 +72,14 @@ class TestPolicy(unittest.TestCase):
 class TestCredential(unittest.IsolatedAsyncioTestCase):
     async def test_expired_credential_denied(self):
         now = [1000.0]
-        box, broker, cred = build_box(clock=lambda: now[0])
+        box, _broker, cred = build_box(clock=lambda: now[0])
         now[0] = cred.expires_at + 1
         with self.assertRaises(CredentialError) as ctx:
             await box.call("search", {"q": "x"})
         self.assertEqual(ctx.exception.code, "CREDENTIAL_EXPIRED")
 
     async def test_cross_task_denied(self):
-        box, _, cred = build_box(task_id="t1")
+        box, _, _cred = build_box(task_id="t1")
         box.task_id = "t2"
         with self.assertRaises(CredentialError) as ctx:
             await box.call("search", {"q": "x"})

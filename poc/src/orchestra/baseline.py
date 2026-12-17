@@ -54,7 +54,7 @@ class SingleAgentRunner:
                     attempts=1,
                 )
                 carried = int(budget.tokens_used * 0.6) + self.context_overhead_tokens
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 r = SubtaskResult(
                     subtask_id=st.id,
                     status=Status.TIMEOUT,
@@ -70,7 +70,7 @@ class SingleAgentRunner:
                     error_message=str(exc),
                     tokens=budget.tokens_used,
                 )
-            except Exception as exc:  # 单 agent 也必须有兜底，否则一条链炸全崩
+            except Exception as exc:  # noqa: BLE001 单 agent 也必须有兜底，任意异常都转失败结果
                 r = SubtaskResult(
                     subtask_id=st.id,
                     status=Status.FAILED,
