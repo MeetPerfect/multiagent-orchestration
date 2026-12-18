@@ -216,7 +216,7 @@ src/orchestra/
   idempotency.py   幂等键 {task_id}:{subtask_type}:{input_hash} + SQLite 主键去重
   retry.py         仅可重试错误退避（Temporal 默认：系数 2.0、上限 100×initial）
   agents.py        子 agent 协议 + 可注入故障的 FakeAgent
-  merger.py        结构化结论归并、置信度加权多数票、平票标记未裁决
+  merger.py        结构化结论归并：置信度钳制、key 归一化、加权多数票、平票标记未裁决
   baseline.py      单 agent 串行基线，带上下文累积成本
   regression.py    fixtures 回放、四项指标、基线快照与回退判定
   report.py        看板汇总：失败率、降级率、冲突率、单任务成本、p50/p95 墙钟

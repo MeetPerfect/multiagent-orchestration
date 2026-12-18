@@ -74,11 +74,12 @@ class TestMerge(unittest.TestCase):
         self.assertIsNone(report.conflicts[0].winner)
 
     def test_tie_margin_boundary(self):
-        # 差距 0.1 < 0.15 判为平票；0.2 则能裁决
+        # 差距 0.1 < 0.15 判为平票；0.2 则能裁决。
+        # 两边都在合法区间 [0,1] 内取点，不再靠 1.2 这种越界值凑出差距。
         near = merge_results("t", [res("a", ("k", "x", 1.0)), res("b", ("k", "y", 0.9))])
         self.assertEqual(near.unresolved, ["k"])
 
-        far = merge_results("t", [res("a", ("k", "x", 1.2)), res("b", ("k", "y", 1.0))])
+        far = merge_results("t", [res("a", ("k", "x", 1.0)), res("b", ("k", "y", 0.8))])
         self.assertEqual(far.facts["k"], "x")
 
     def test_failed_branch_does_not_vote(self):
@@ -226,6 +227,70 @@ class TestLineClustering(unittest.TestCase):
         )
         self.assertEqual(len(report.facts), 2)
         self.assertEqual(report.agreements, [])
+
+
+class TestConfidenceRange(unittest.TestCase):
+    """越界置信度必须被钳住，否则一个离谱数字就能压掉所有反对票。"""
+
+    def test_confidence_above_one_is_clamped(self):
+        report = merge_results(
+            "t", [res("a", ("k", "x", 100.0)), res("b", ("k", "y", 0.95))]
+        )
+        # 100 钳到 1.0 后与 0.95 只差 0.05，落在平票区间，不能一票定胜负
+        self.assertNotIn("k", report.facts)
+        self.assertEqual(report.unresolved, ["k"])
+        scores = report.conflicts[0].scores
+        self.assertEqual(max(scores.values()), 1.0)
+
+    def test_confidence_clamped_at_boundary_still_wins(self):
+        report = merge_results(
+            "t", [res("a", ("k", "x", 50.0)), res("b", ("k", "y", 0.5))]
+        )
+        # 钳到 1.0 后差距 0.5，仍能正常裁决——钳制不是把强结论一起抹平
+        self.assertEqual(report.facts["k"], "x")
+
+    def test_negative_confidence_clamped_to_zero(self):
+        report = merge_results(
+            "t", [res("a", ("k", "x", -5.0)), res("b", ("k", "y", 0.5))]
+        )
+        self.assertEqual(report.facts["k"], "y")
+
+
+class TestKeyNormalization(unittest.TestCase):
+    """同一结论的不同写法要收敛成一个 key，否则既不冲突也不印证。"""
+
+    def test_whitespace_and_case_collapse(self):
+        report = merge_results(
+            "t",
+            [
+                res("a", ("Auth.java:30  ", "空指针", 0.9)),
+                res("b", ("auth.java:30", "空指针", 0.9)),
+            ],
+        )
+        self.assertEqual(list(report.facts), ["auth.java:30"])
+        self.assertEqual(report.facts["auth.java:30"], "空指针")
+        self.assertEqual(report.conflicts, [])
+
+    def test_fullwidth_colon_maps_to_halfwidth(self):
+        report = merge_results(
+            "t",
+            [
+                res("a", ("issue：43", "越界", 0.8)),
+                res("b", ("issue:43", "越界", 0.8)),
+            ],
+        )
+        self.assertEqual(list(report.facts), ["issue:43"])
+
+    def test_normalization_exposes_conflict_that_used_to_hide(self):
+        # 大小写不同 + 结论相反：归一之前是两条各自成立的"事实"，归一之后必须报冲突
+        report = merge_results(
+            "t",
+            [
+                res("a", ("Service.java:12", "会 panic", 0.9)),
+                res("b", ("service.java:12", "不会 panic", 0.9)),
+            ],
+        )
+        self.assertIn("service.java:12", report.unresolved)
 
 
 if __name__ == "__main__":

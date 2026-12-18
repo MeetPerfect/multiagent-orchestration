@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,6 +24,19 @@ TIE_MARGIN = 0.15
 LINE_TOLERANCE = 5
 
 _KEY_RE = re.compile(r"^(?P<prefix>[^:]+):(?P<file>.+):(?P<line>\d+)$")
+
+# 置信度的合法区间：模型偶尔输出 100、-3、NaN，不钳住就能一票定胜负
+CONFIDENCE_RANGE = (0.0, 1.0)
+
+
+def normalize_key(raw: Any) -> str:
+    """把 key 收敛成同一个写法：全角转半角、去首尾空白、合并内部空白、忽略大小写。
+
+    不做这一步，`Auth.java:30` 和 `auth.java:30`、`Issue：30` 和 `Issue:30` 会被
+    当成三个 key，同一处缺陷既不触发冲突检测也不互相印证。
+    """
+    text = unicodedata.normalize("NFKC", str(raw or ""))
+    return " ".join(text.split()).casefold()
 
 
 @dataclass
@@ -147,7 +161,7 @@ def merge_results(
         # 同一分支对同一 key 只计一票（取置信度最高的一条），防止重复 findings 刷票
         per_key: dict[str, dict[str, Any]] = {}
         for f in r.findings or []:
-            key = str(f.get("key") or "").strip()
+            key = normalize_key(f.get("key"))
             value = str(f.get("value", "")).strip()
             if not key or not value:
                 continue
@@ -158,7 +172,9 @@ def merge_results(
             if not math.isfinite(confidence):
                 # NaN/无穷会让打分排序不可预测，按无置信度处理
                 confidence = 0.0
-            confidence = max(0.0, confidence)
+            # 双向钳制：100 会被压到 1.0，否则单个分支靠一个离谱数字就能压掉所有反对票
+            low, high = CONFIDENCE_RANGE
+            confidence = max(low, min(high, confidence))
             candidate = {
                 "subtask_id": r.subtask_id,
                 "value": value,
