@@ -85,7 +85,7 @@ class TestExportErrors(unittest.TestCase):
         self.assertEqual(export_otlp([], endpoint="http://127.0.0.1:1"), 0)
 
     def test_unreachable_endpoint_raises(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(OSError):
             export_otlp([span()], endpoint="http://127.0.0.1:1", timeout_s=0.5)
 
 

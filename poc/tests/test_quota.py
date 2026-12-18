@@ -36,10 +36,9 @@ class TestQuotaManager(unittest.IsolatedAsyncioTestCase):
 
     async def test_tenants_isolated(self):
         q = QuotaManager(QuotaConfig(max_inflight_per_tenant=1))
-        async with q.slot("a"):
-            async with q.slot("b"):
-                self.assertEqual(q.inflight("a"), 1)
-                self.assertEqual(q.inflight("b"), 1)
+        async with q.slot("a"), q.slot("b"):
+            self.assertEqual(q.inflight("a"), 1)
+            self.assertEqual(q.inflight("b"), 1)
 
     async def test_slot_released_on_exception(self):
         q = QuotaManager(QuotaConfig(max_inflight_per_tenant=1))

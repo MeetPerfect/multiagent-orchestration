@@ -205,7 +205,7 @@ async def run(args) -> int:
                 extra_resource={"run.task_id": f"scan:{repo.name}", "gen_ai.model": model},
             )
             print(f"  链路已导出: {len(collector.spans)} span → HTTP {code}")
-        except Exception as exc:  # 观测不能阻断主流程
+        except Exception as exc:  # noqa: BLE001 观测导出失败不能阻断主流程，须兜住任意异常
             print(f"  ⚠️ 链路导出失败（不影响扫描结果）: {exc}")
 
     report = merge_results(run_res.task_id, run_res.results)
@@ -225,7 +225,7 @@ async def run(args) -> int:
         s_start = time.monotonic()
         single_run = await single.run(f"scan:{repo.name}", subtasks)
         single_wall = int((time.monotonic() - s_start) * 1000)
-        print(f"\n=== 单 agent 结果 ===")
+        print("\n=== 单 agent 结果 ===")
         print(f"  token={single_run.total_tokens} 墙钟={single_wall}ms 状态={single_run.status.value}")
     else:
         print("\n=== 单 agent 对照：已跳过（--no-single）===")

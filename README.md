@@ -27,7 +27,7 @@
 | 项 | 状态 |
 |---|---|
 | 单测 | **210 个用例全绿**（Python 3.11 / 3.12 / 3.13 三档矩阵） |
-| CI | 3.11/3.12/3.13 矩阵跑 unittest + 回归回放（回退即失败）+ golden 回放（离线）+ 跨进程 traceparent 验收；另有 lint（ruff，暂不阻断）、覆盖率（只报告）、安装冒烟 |
+| CI | 3.11/3.12/3.13 矩阵跑 unittest + 回归回放（回退即失败）+ golden 回放（离线）+ 跨进程 traceparent 验收；另有 lint（ruff，阻断）、覆盖率（只报告）、安装冒烟 |
 | 真实模型 | 已接入（OpenAI 兼容中转，`gpt-5.6`），真实代码库跑通 |
 | 真实验证 | SimCRUD（43 文件 / 3339 行）、xiaohongshu（463 文件 / 29244 行） |
 | 进度 | 见 [任务进度清单](./任务进度清单.md) |
@@ -123,3 +123,7 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 
 - 改进建议走 [Issues](https://github.com/MeetPerfect/multiagent-orchestration/issues)，每条带背景、建议与验收标准
 - 没拍板的设计问题走 [Discussions](https://github.com/MeetPerfect/multiagent-orchestration/discussions)，结论沉淀成 ADR 或 Issue
+## CI 约定
+
+- lint 为阻断项：`ruff check .`（在 `poc/` 下）必须全绿才能合并；确需兜底捕获任意异常处用带理由的 `# noqa: BLE001` 逐行豁免，不全局关规则。
+- GitHub Actions 一律固定到 commit SHA 并在行尾注释对应版本（如 `actions/checkout@<sha> # v4`），不直接引用可被上游移动的 tag；升级时改 SHA 与注释，并在 PR 里说明新旧版本。

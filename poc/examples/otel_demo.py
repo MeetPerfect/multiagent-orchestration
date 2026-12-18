@@ -107,7 +107,7 @@ def main() -> int:
 
     try:
         status = export_otlp(local, endpoint=args.endpoint)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 demo 入口兜底，任意导出失败都只提示不抛栈
         print(f"❌ 导出失败：{exc}")
         print("   先起 Collector：../tools/otelcol/otelcol-contrib --config deploy/otelcol.yaml")
         return 1

@@ -94,7 +94,7 @@ class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
             }
         )
         gate = RecordingGate(AutoApprove())
-        orch, broker, registry, store, checkpoint = build_stack(transport, gate=gate)
+        orch, _broker, _registry, store, checkpoint = build_stack(transport, gate=gate)
 
         subtasks = [
             Subtask(id="a", kind=SubtaskKind.RESEARCH, input="甲方向", role="researcher"),
@@ -158,7 +158,7 @@ class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
 
     async def test_toolbox_still_enforces_policy(self):
         transport = model_transport({"甲": {"summary": "ok", "findings": []}})
-        orch, broker, registry, store, _ = build_stack(transport)
+        _orch, broker, registry, _store, _ = build_stack(transport)
         cred = broker.issue(task_id="t", role="researcher", scopes={"docs:read"})
         policy = ToolPolicy({"researcher": {"search"}})
         box = ToolBox(

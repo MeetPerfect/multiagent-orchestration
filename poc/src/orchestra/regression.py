@@ -37,7 +37,7 @@ class Case:
     expect_error_codes: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Case":
+    def from_dict(cls, data: dict[str, Any]) -> Case:
         return cls(
             id=data["id"],
             scenario=data.get("scenario", "fanout"),

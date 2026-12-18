@@ -74,7 +74,7 @@ class RecordingGate:
         else:
             try:
                 decision = await self._inner.request(req)
-            except Exception as exc:  # 闸门自身故障也按拒绝处理
+            except Exception as exc:  # noqa: BLE001 闸门自身故障也按拒绝处理，须兜住任意异常
                 decision = Decision(False, f"审批异常: {exc!r}", "fail-closed")
         self.records.append((req, decision))
         return decision
@@ -87,9 +87,9 @@ async def request_approval(
         return Decision(False, "未配置审批闸门", "fail-closed")
     try:
         return await asyncio.wait_for(gate.request(req), timeout=timeout_s)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return Decision(False, f"审批超时 {timeout_s}s", "fail-closed")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 审批通道任意异常都 fail-closed 按拒绝处理
         return Decision(False, f"审批异常: {exc!r}", "fail-closed")
 
 

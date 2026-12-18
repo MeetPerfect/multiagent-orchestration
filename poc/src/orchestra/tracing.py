@@ -125,7 +125,7 @@ class SpanCollector:
     # 可选：装了 OTel 就把同一批 span 再导一份出去
     def export_otel(self) -> bool:
         try:
-            from opentelemetry import trace  # noqa: F401
+            from opentelemetry import trace
         except ModuleNotFoundError:
             return False
         tracer = trace.get_tracer("orchestra")

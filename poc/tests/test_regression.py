@@ -10,20 +10,20 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from orchestra.agents import FakeAgent
-from orchestra.budget import BudgetLimits
 from orchestra.baseline import SingleAgentRunner
+from orchestra.budget import BudgetLimits
 from orchestra.models import Status, Subtask, SubtaskKind, SubtaskResult, TaskRun
 from orchestra.regression import (
     Case,
-    common_subset,
     CaseMetrics,
     SuiteMetrics,
     Thresholds,
+    common_subset,
     compare,
-    load_cases,
     load_baseline,
-    score_case,
+    load_cases,
     save_baseline,
+    score_case,
 )
 
 

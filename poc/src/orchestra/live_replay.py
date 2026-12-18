@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,7 +29,6 @@ from .llm import parse_structured
 from .merger import merge_results
 from .models import Subtask, SubtaskKind
 from .orchestrator import Orchestrator, OrchestratorConfig
-from .regression import Case, load_cases
 from .retry import RetryPolicy
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
