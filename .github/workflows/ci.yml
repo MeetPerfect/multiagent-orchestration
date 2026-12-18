@@ -44,7 +44,8 @@ jobs:
           python-version: "3.12"
       - name: ruff
         run: |
-          pip install ruff
+          # 版本与 poc/pyproject.toml 的 [tool.ruff] required-version / dev extra 保持一致
+          pip install ruff==0.17.8
           ruff check .
 
   coverage:

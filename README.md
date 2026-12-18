@@ -127,4 +127,10 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 ## CI 约定
 
 - lint 为阻断项：`ruff check .`（在 `poc/` 下）必须全绿才能合并；确需兜底捕获任意异常处用带理由的 `# noqa: BLE001` 逐行豁免，不全局关规则。
+- ruff 版本唯一事实来源是 `poc/pyproject.toml` 的 `[tool.ruff] required-version`，CI 与 `dev` extra 都钉同一版本（当前 `0.17.8`）。本地请用它装：
+  ```bash
+  pip install -e "./poc[dev]"    # 装到 0.17.8
+  cd poc && ruff check .
+  ```
+  用别的版本跑 `ruff check` 会直接报版本不符并要求换版本，而不是给你一套和 CI 不同的结论。升级 ruff 是一次独立改动：同时改 `required-version`、`dev` extra、CI 的 `pip install ruff==<版本>`，并在 PR 里贴出这次升级新增/消失的告警。
 - GitHub Actions 一律固定到 commit SHA 并在行尾注释对应版本（如 `actions/checkout@<sha> # v4`），不直接引用可被上游移动的 tag；升级时改 SHA 与注释，并在 PR 里说明新旧版本。

@@ -7,6 +7,8 @@ dependencies = []
 
 [project.optional-dependencies]
 otel = ["opentelemetry-sdk>=1.27"]
+# 与 CI 的 lint job 钉同一版本：lint 已是阻断项，版本漂移会让 main 在没人改代码时自己变红
+dev = ["ruff==0.17.8"]
 
 [project.scripts]
 orchestra-demo = "orchestra.cli:cli"
@@ -22,3 +24,5 @@ where = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# 版本不符直接报错，避免本地/编辑器用别的 ruff 跑出和 CI 不一样的结论
+required-version = "0.17.8"
