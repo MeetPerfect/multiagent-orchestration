@@ -57,7 +57,7 @@
 
 **可观测与评测**：`agent.{role}.{step}` span、W3C traceparent 跨进程透传（队列 + 独立 worker 进程 + 重投/死信）、OTLP/HTTP 导出到真实 OTel Collector 并落盘校验、四指标看板（失败率/降级率/冲突率/成本 p50-p95）、12 例离线回归集 + 3 片真实输出 golden 回放、基线快照与回退阈值。
 
-**归并**：置信度加权多数票、平票标记未裁决、同文件 5 行容差聚类（相邻行不同措辞记为"互相印证"而非冲突）。
+**归并**：置信度加权多数票（置信度钳制在 `[0,1]`，`NaN` 按 0 处理）、同一分支同一 key 只计一票、key 归一化（全半角/大小写/空白收敛）、平票标记未裁决、同文件 5 行容差聚类（相邻行不同措辞记为"互相印证"而非冲突）。
 
 ## 文档阅读顺序
 
@@ -116,6 +116,8 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 | 中转 WAF 拦默认 UA | `Python-urllib` 的请求必回 502，短请求偶尔能过，看起来像上游限流 | 显式设置 `User-Agent` |
 | 中转软拦截页冒充成功 | HTTP 200 + "反蒸馏"声明 + 全零 usage，被当正常结果收下，静默污染结论 | 识别文案/零 usage，抛 `RELAY_BLOCKED` 走重试 |
 | 行号偏移导致重复计数 | 同一处缺陷被两个分支在相邻行各报一次 | 同文件 5 行容差聚类，记 `agreements` |
+| 越界置信度一票定胜负 | 模型输出 `confidence: 100` 直接压掉所有反对票 | 钳到 `[0,1]`，超出区间即视为"最强但只有一票" |
+| 同一结论两种写法 | `Auth.java:30` 与 `auth.java:30` 各算一条，冲突检测形同虚设 | key 做 NFKC + 大小写 + 空白归一 |
 | 单 agent 基线在规模上不可行 | 12 片累计上下文推到百万 token 级 | `--no-single`，把规模上限本身当成结论 |
 | 重投丢 traceparent | 重试后的 span 各自成新 trace，排障对不上号 | `nack(requeue=True)` 不动 headers |
 
