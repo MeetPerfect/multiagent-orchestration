@@ -11,3 +11,8 @@ reports/
 # OTel Collector 二进制与落盘产物（体积大，不进仓库）
 tools/
 poc/out/
+
+# pip install ./poc 的构建残留（不忽略会被 ruff 当源码重复扫描，告警数虚高）
+poc/build/
+poc/dist/
+*.egg-info/

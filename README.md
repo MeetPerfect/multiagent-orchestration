@@ -123,6 +123,7 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 
 - 改进建议走 [Issues](https://github.com/MeetPerfect/multiagent-orchestration/issues)，每条带背景、建议与验收标准
 - 没拍板的设计问题走 [Discussions](https://github.com/MeetPerfect/multiagent-orchestration/discussions)，结论沉淀成 ADR 或 Issue
+
 ## CI 约定
 
 - lint 为阻断项：`ruff check .`（在 `poc/` 下）必须全绿才能合并；确需兜底捕获任意异常处用带理由的 `# noqa: BLE001` 逐行豁免，不全局关规则。
