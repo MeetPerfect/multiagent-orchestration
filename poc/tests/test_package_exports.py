@@ -44,6 +44,28 @@ class TestPackageExports(unittest.TestCase):
         ]:
             self.assertIn(name, orchestra.__all__)
 
+    def test_mq_and_otel_apis_exported(self):
+        for name in [
+            "DispatchConfig",
+            "DispatchReport",
+            "MQDispatcher",
+            "Message",
+            "SQLiteQueue",
+            "Dashboard",
+            "aggregate",
+            "render",
+            "to_prometheus",
+            "build_payload",
+            "export_otlp",
+            "to_otlp_span",
+            "load_audit",
+        ]:
+            self.assertIn(name, orchestra.__all__)
+        q = orchestra.SQLiteQueue(":memory:")
+        q.close()
+        self.assertEqual(orchestra.DispatchConfig().task_topic, "scan")
+        self.assertEqual(orchestra.Message(id=1, topic="t", payload={}).topic, "t")
+
     def test_exports_are_usable_objects(self):
         self.assertTrue(issubclass(orchestra.UnsafeSinkError, ValueError))
         self.assertIsNone(orchestra.ledger_from_env(":memory:", env={}))
