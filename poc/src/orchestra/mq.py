@@ -151,3 +151,29 @@ class SQLiteQueue:
             )
             for r in rows
         ]
+
+
+    def redrive(self, topic: str | None = None) -> int:
+        """把死信（state='dead'）重放回 ready：attempts 归零、立即可见；返回重放条数。
+
+        header 原样保留（含 traceparent），重放后的重试仍挂在同一条链路上。
+        """
+        sql = "UPDATE messages SET state='ready', visible_at=0, attempts=0 WHERE state='dead'"
+        args: tuple[Any, ...] = ()
+        if topic:
+            sql += " AND topic=?"
+            args = (topic,)
+        cur = self._conn.execute(sql, args)
+        self._conn.commit()
+        return int(cur.rowcount)
+
+    def purge_dead(self, topic: str | None = None) -> int:
+        """物理删除死信，返回删除条数。"""
+        sql = "DELETE FROM messages WHERE state='dead'"
+        args: tuple[Any, ...] = ()
+        if topic:
+            sql += " AND topic=?"
+            args = (topic,)
+        cur = self._conn.execute(sql, args)
+        self._conn.commit()
+        return int(cur.rowcount)
