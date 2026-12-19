@@ -17,6 +17,8 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
+import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -35,6 +37,13 @@ class LedgerConfig:
     # 都能读到"还有额度"然后都放行——记的账是两倍。预占让第二个在入口就看到
     # 额度被占住，check-then-charge 之间的 TOCTOU 洞才堵上。
     reserve_ratio: float = 0.0
+    # 预占租约：超过这个时长还没 settle/release 的预占，会在下一次 reserve / reclaim 时
+    # 被回收（把 reserved 减掉）。兜底进程被 kill -9 后预占永远挂在账上的问题。
+    reservation_lease_s: float = 3600.0
+
+    def __post_init__(self) -> None:
+        if self.reservation_lease_s <= 0:
+            raise ValueError("reservation_lease_s 必须为正数")
 
     @property
     def reserve_per_run(self) -> int:
@@ -78,6 +87,18 @@ class TokenLedger:
                 # 两个进程同时升级旧库：另一个先改了列，这里 re-raise 仅当列仍缺
                 if "duplicate column" not in str(exc).lower():
                     raise
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ledger_reservation (
+                id         TEXT PRIMARY KEY,
+                tenant     TEXT NOT NULL,
+                day        TEXT NOT NULL,
+                amount     INTEGER NOT NULL,
+                created_at REAL NOT NULL,
+                expires_at REAL NOT NULL
+            )
+            """
+        )
 
     def close(self) -> None:
         self._conn.close()
@@ -166,17 +187,56 @@ class TokenLedger:
         ).fetchone()
         return int(row[0]) if row else 0
 
-    def reserve(self, tenant: str, amount: int = 0, day: str | None = None) -> Reservation:
+    def _reclaim_in_tx(self, now: float) -> int:
+        """事务内回收过期预占（调用方已持有 `_tx`）。"""
+        rows = self._conn.execute(
+            "SELECT id, tenant, day, amount FROM ledger_reservation WHERE expires_at <= ?",
+            (now,),
+        ).fetchall()
+        if not rows:
+            return 0
+        per_key: dict[tuple[str, str], int] = {}
+        for _rid, tenant, day, amount in rows:
+            key = (str(tenant), str(day))
+            per_key[key] = per_key.get(key, 0) + int(amount)
+        for (t, d), held in per_key.items():
+            self._conn.execute(
+                "UPDATE token_ledger SET reserved = MAX(0, reserved - ?) WHERE tenant=? AND day=?",
+                (held, t, d),
+            )
+        self._conn.executemany(
+            "DELETE FROM ledger_reservation WHERE id=?", [(str(r[0]),) for r in rows]
+        )
+        return len(rows)
+
+    def reclaim_expired(self, now: float | None = None) -> int:
+        """回收已过期的预占（进程被 kill -9 没来得及 release/settle 的兜底），返回回收条数。
+
+        平时不用手动调：``reserve`` 在事务里会先自动回收一次，过期预占不会永久占额度。
+        """
+        now = time.time() if now is None else now
+        with self._lock, self._tx():
+            return self._reclaim_in_tx(now)
+
+    def reserve(
+        self, tenant: str, amount: int = 0, day: str | None = None, *, now: float | None = None
+    ) -> Reservation:
         """跑前原子检查并预占额度；超额抛 ``DAILY_TOKEN_CAP``。
 
         ``amount=0`` 等价于旧 ``check(tenant)``：只做"已用是否耗尽"的入口检查。
         ``amount>0`` 时把 ``已用 + 已预占 + amount`` 与日上限比，超了就拒——
         并发 run 里第二个会在入口被挡住，而不是跑完才发现超了。
+        预占带租约：``expires_at = now + reservation_lease_s``，过期未结算会在下次
+        ``reserve`` 时自动回收。
         """
         if amount < 0:
             raise ValueError("预占额度不能为负")
         day = day or _today()
+        now = time.time() if now is None else now
+        expires_at = now + self.config.reservation_lease_s
+        reservation_id: str | None = None
         with self._lock, self._tx():
+            self._reclaim_in_tx(now)
             self._conn.execute(
                 "INSERT OR IGNORE INTO token_ledger(tenant, day, tokens, reserved) VALUES (?, ?, 0, 0)",
                 (tenant, day),
@@ -196,7 +256,15 @@ class TokenLedger:
                     "UPDATE token_ledger SET reserved = reserved + ? WHERE tenant=? AND day=?",
                     (amount, tenant, day),
                 )
-        return Reservation(self, tenant, day, amount)
+                reservation_id = uuid.uuid4().hex
+                self._conn.execute(
+                    "INSERT INTO ledger_reservation(id, tenant, day, amount, created_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (reservation_id, tenant, day, amount, now, expires_at),
+                )
+        return Reservation(
+            self, tenant, day, amount, reservation_id=reservation_id, expires_at=expires_at
+        )
 
 class Reservation:
     """预占凭据：``settle`` 按实际结算并退还差额，``release`` 全额退还（异常路径）。
@@ -205,11 +273,22 @@ class Reservation:
     把别人的预占也退了。
     """
 
-    def __init__(self, ledger: TokenLedger, tenant: str, day: str, amount: int) -> None:
+    def __init__(
+        self,
+        ledger: TokenLedger,
+        tenant: str,
+        day: str,
+        amount: int,
+        *,
+        reservation_id: str | None = None,
+        expires_at: float | None = None,
+    ) -> None:
         self.ledger = ledger
         self.tenant = tenant
         self.day = day
         self.amount = amount
+        self.reservation_id = reservation_id
+        self.expires_at = expires_at
         self.settled = False
         self.released = False
 
@@ -220,34 +299,41 @@ class Reservation:
         if actual_tokens < 0:
             raise ValueError("tokens 不能为负")
         self.settled = True
-        with self.ledger._lock:
-            with self.ledger._tx():
-                self.ledger._conn.execute(
-                    """
-                    UPDATE token_ledger
-                    SET reserved = MAX(0, reserved - ?), tokens = tokens + ?
-                    WHERE tenant=? AND day=?
-                    """,
-                    (self.amount, actual_tokens, self.tenant, self.day),
+        with self.ledger._lock, self.ledger._tx():
+            # 预占行还在才需要减 reserved；已被租约回收时它就已经减过了，不能重复减
+            held = 0
+            if self.amount and self.reservation_id:
+                cur = self.ledger._conn.execute(
+                    "DELETE FROM ledger_reservation WHERE id=?", (self.reservation_id,)
                 )
-            return self.ledger.used(self.tenant, self.day)
+                if cur.rowcount:
+                    held = self.amount
+            self.ledger._conn.execute(
+                """
+                UPDATE token_ledger
+                SET reserved = MAX(0, reserved - ?), tokens = tokens + ?
+                WHERE tenant=? AND day=?
+                """,
+                (held, actual_tokens, self.tenant, self.day),
+            )
+        return self.ledger.used(self.tenant, self.day)
 
     def release(self) -> None:
         """放弃本次预占（run 抛异常 / 被取消），不记消耗。"""
         if self.settled or self.released:
             return
         self.released = True
-        if not self.amount:
+        if not self.amount or not self.reservation_id:
             return
         with self.ledger._lock, self.ledger._tx():
-            self.ledger._conn.execute(
-                """
-                UPDATE token_ledger
-                SET reserved = MAX(0, reserved - ?)
-                WHERE tenant=? AND day=?
-                """,
-                (self.amount, self.tenant, self.day),
+            cur = self.ledger._conn.execute(
+                "DELETE FROM ledger_reservation WHERE id=?", (self.reservation_id,)
             )
+            if cur.rowcount:
+                self.ledger._conn.execute(
+                    "UPDATE token_ledger SET reserved = MAX(0, reserved - ?) WHERE tenant=? AND day=?",
+                    (self.amount, self.tenant, self.day),
+                )
 
 
 def ledger_from_env(
@@ -260,6 +346,7 @@ def ledger_from_env(
     - ``ORCHESTRA_DAILY_TOKEN_CAP``：日 token 上限（整数，必填才启用账本）
     - ``ORCHESTRA_RESERVE_RATIO``：单次 run 的预占比例（默认 0；长跑/并发场景
       建议 0.1–0.5，让第二个并发 run 在入口就被预占挡住）
+    - ``ORCHESTRA_RESERVATION_LEASE_S``：预占租约秒数（默认 3600，过期未结算会被回收）
 
     把读环境变量的逻辑放这里，是为了 examples 与测试共用同一套口径——
     之前 live_scan 自己拼 LedgerConfig，预占比例没法配。
@@ -269,4 +356,10 @@ def ledger_from_env(
     if not cap:
         return None
     ratio_raw = (e.get("ORCHESTRA_RESERVE_RATIO") or "").strip() or "0"
-    return TokenLedger(path, LedgerConfig(daily_tokens=int(cap), reserve_ratio=float(ratio_raw)))
+    lease_raw = (e.get("ORCHESTRA_RESERVATION_LEASE_S") or "").strip()
+    cfg = LedgerConfig(
+        daily_tokens=int(cap),
+        reserve_ratio=float(ratio_raw),
+        **({"reservation_lease_s": float(lease_raw)} if lease_raw else {}),
+    )
+    return TokenLedger(path, cfg)
