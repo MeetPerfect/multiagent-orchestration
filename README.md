@@ -106,7 +106,7 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
     ├── src/orchestra/       编排层（orchestrator/merger/budget/idempotency/...）
     ├── tests/               339 个用例
     ├── fixtures/            回归集 + 真实模型 golden 录制
-    └── examples/            live_run / live_scan / record_live / mq_demo
+    └── examples/            live_run / live_scan / record_live / mq_demo / approval_demo
 ```
 
 模块级说明见 [poc/README.md](./poc/README.md)。
@@ -130,6 +130,11 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 | 工具调用和 token 记两本账 | 工具次数不受这条链预算约束 | `LLMAgent` 把子任务 Budget 注入 toolbox，两者同账 |
 | 单 agent 基线在规模上不可行 | 12 片累计上下文推到百万 token 级 | `--no-single`，把规模上限本身当成结论 |
 | 重投丢 traceparent | 重试后的 span 各自成新 trace，排障对不上号 | `nack(requeue=True)` 不动 headers |
+| 两个并发 run 同时判"还有额度" | check 与 charge 之间有一整个 run 的窗口，两个都放行、跑完记两倍账 | 入口原子预占 `reserve_ratio`，结束 `settle` 退差额、异常 `release` |
+| 多进程共用 ledger.db 预占可能重复 | 依赖 sqlite3 隐式事务的副作用——上一句是读还是写决定有没有事务 | autocommit + 显式 `BEGIN IMMEDIATE`，`读剩余 → 预占` 整段持写锁 |
+| 审批台按钮点了没反应 | `onclick="decide({json.dumps(id)}, true)"` 里 JSON 自带双引号把属性截断 | HTML 属性转义（`html.escape(..., quote=True)`） |
+| 幂等库过期条目清不掉 | 惰性删只覆盖又被访问到的 key，过期后再不被查的结论永久占表 | `purge_expired()` 批量清理 |
+| 抽检拿不到真实扫描的 findings | 录音是 `response` 内嵌 JSON 字符串，live_scan 报告是 `fanout.results[].findings` | `load_report()` + `--report` |
 
 ## 参与讨论
 
