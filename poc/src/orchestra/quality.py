@@ -51,6 +51,21 @@ class Finding:
         }
 
 
+def _parse_item(shard: str, idx: int, item: Any) -> Finding | None:
+    """一条 finding 字典 → Finding；缺 key / value 或不是 dict 的条目跳过。"""
+    if not isinstance(item, dict):
+        return None
+    key = str(item.get("key") or "").strip()
+    value = str(item.get("value") or "").strip()
+    if not key or not value:
+        return None
+    try:
+        conf = float(item.get("confidence", 1.0))
+    except (TypeError, ValueError):
+        conf = 1.0
+    return Finding(finding_id=f"{shard}#{idx}", shard=shard, key=key, value=value, confidence=conf)
+
+
 def load_recordings(path: str | Path) -> list[Finding]:
     """读录音目录（或单个文件）。response 是一段 JSON 字符串：summary + findings。"""
     p = Path(path)
@@ -64,25 +79,30 @@ def load_recordings(path: str | Path) -> list[Finding]:
         except json.JSONDecodeError:
             continue
         for i, item in enumerate(payload.get("findings") or []):
-            if not isinstance(item, dict):
-                continue
-            key = str(item.get("key") or "").strip()
-            value = str(item.get("value") or "").strip()
-            if not key or not value:
-                continue
-            try:
-                conf = float(item.get("confidence", 1.0))
-            except (TypeError, ValueError):
-                conf = 1.0
-            out.append(
-                Finding(
-                    finding_id=f"{shard}#{i}",
-                    shard=shard,
-                    key=key,
-                    value=value,
-                    confidence=conf,
-                )
-            )
+            finding = _parse_item(shard, i, item)
+            if finding is not None:
+                out.append(finding)
+    return out
+
+
+def load_report(path: str | Path) -> list[Finding]:
+    """读 ``live_scan.py`` 输出的扫描报告（``reports/live-scan-*.json``）。
+
+    结构与录音不同：findings 在 ``fanout.results[].findings[]``，shard 名是
+    ``subtask_id``。抽检直接对扫描报告里的原始分片结论做，不走 merged——
+    合并只保留投票胜出的 key，抽检要的是"模型原话准不准"。
+    """
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    results = (payload.get("fanout") or {}).get("results") or []
+    out: list[Finding] = []
+    for res in results:
+        if not isinstance(res, dict):
+            continue
+        shard = str(res.get("subtask_id") or "unknown")
+        for i, item in enumerate(res.get("findings") or []):
+            finding = _parse_item(shard, i, item)
+            if finding is not None:
+                out.append(finding)
     return out
 
 
@@ -196,6 +216,9 @@ def render_report(metrics: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="findings 质量抽检")
     parser.add_argument("--recordings", default="fixtures/live-recordings")
+    parser.add_argument(
+        "--report", default="", help="live_scan 报告路径（reports/live-scan-*.json），给了就替代 --recordings"
+    )
     parser.add_argument("--n", type=int, default=10, help="抽多少条（默认全取）")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--export", default="", help="导出标注表到 CSV")
@@ -207,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         print(render_report(score(rows)))
         return 0
 
-    findings = load_recordings(args.recordings)
+    findings = load_report(args.report) if args.report else load_recordings(args.recordings)
     picked = sample(findings, args.n, args.seed)
     out = args.export or "quality-sheet.csv"
     path = export_label_sheet(picked, out)
