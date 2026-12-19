@@ -8,9 +8,15 @@ on:
 permissions:
   contents: read
 
+# 同一 ref 新推一条就取消旧跑的那条：避免连续 push 排队烧 runner，也避免旧结论盖住新结论
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +40,7 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: poc
@@ -50,6 +57,7 @@ jobs:
 
   coverage:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: poc
@@ -66,6 +74,7 @@ jobs:
 
   smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -79,3 +88,7 @@ jobs:
           (cd poc && orchestra-replay)
           (cd poc && PYTHONPATH=src python examples/approval_demo.py --auto --port 0 --timeout 5)
           (cd poc && PYTHONPATH=src python -m orchestra.quality --n 5 --export /tmp/quality-sheet.csv)
+          # Prometheus 文本出口：至少有一行是合法的 orchestra_runs_total 计数
+          orchestra-demo --runs 1 --prometheus > /tmp/prom.txt
+          grep -q '^orchestra_runs_total 1$' /tmp/prom.txt
+          grep -q '^# TYPE orchestra_tokens_total counter$' /tmp/prom.txt
