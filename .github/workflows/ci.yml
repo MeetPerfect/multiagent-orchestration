@@ -76,3 +76,5 @@ jobs:
           pip install ./poc
           orchestra-demo --runs 1
           cd poc && orchestra-replay
+          cd poc && PYTHONPATH=src python examples/approval_demo.py --auto --port 0 --timeout 5
+          cd poc && PYTHONPATH=src python -m orchestra.quality --n 5 --export /tmp/quality-sheet.csv
