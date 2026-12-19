@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-362 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+371 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -18,7 +18,7 @@ PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 362 个用例
+python3 -m unittest discover -s tests -v                 # 371 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -227,6 +227,7 @@ runs=5 subtasks=10 失败率=20.0% 降级率=20.0% 冲突率=0.0%(未裁决 0%)
 - 失败率算的是子任务级，降级率算的是任务级——两者混在一起会掩盖“整体降级但局部全成功”的情况
 - 分位用最近秩法（`math.ceil`），样本少时不会被插值平滑掉长尾
 - 冲突率来自 `merge_results` 的 `conflicts`，未裁决率单独列——它才是真正要人工介入的部分
+- **Prometheus 导出**：`to_prometheus(dash, prefix="orchestra") -> str`，输出标准文本格式（0.0.4，零依赖）：计数类 `orchestra_*_total`（counter）、比率与平均为 gauge、分位用 `{quantile="0.5"}` 标签；`prefix` 非法直接 `ValueError`（防止脏前缀拼坏整个抓取页）。裸文本格式的 `render(dash)` 保持不变
 
 ## 归并与冲突裁决
 
@@ -282,7 +283,7 @@ src/orchestra/
   merger.py        结构化结论归并：置信度钳制、key 归一化、加权多数票、平票标记未裁决
   baseline.py      单 agent 串行基线，带上下文累积成本
   regression.py    fixtures 回放、四项指标、基线快照与回退判定
-  report.py        看板汇总：失败率、降级率、冲突率、单任务成本、p50/p95 墙钟
+  report.py        看板汇总：失败率、降级率、冲突率、单任务成本、p50/p95 墙钟 + Prometheus 文本导出
   approval.py      高危操作审批闸门，未配置/超时/异常一律 fail-closed
   approval_webhook.py  HTTP 审批入口：blocking POST / poll 轮询，一切异常 fail-closed
   approval_desk.py     内存审批台：工单账本 + ThreadingHTTPServer + 浏览器审批页
@@ -303,7 +304,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             362 个用例，覆盖下面判据
+tests/             371 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -115,3 +116,83 @@ def render(dash: Dashboard) -> str:
         f"单任务成本={d['avg_tokens_per_run']} token "
         f"墙钟 p50/p95={d['wall_ms']['p50']}/{d['wall_ms']['p95']}ms"
     )
+
+
+_PROM_NAME = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
+
+
+def _prom_help(text: str) -> str:
+    """HELP 文本只转义反斜杠与换行（引号在 HELP 里无需转义）。"""
+    return text.replace("\\", "\\\\").replace("\n", "\\n")
+
+
+def _prom_escape_label(value: str) -> str:
+    """标签值转义：反斜杠、双引号、换行。"""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def _prom_number(value: float) -> str:
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "+Inf" if value > 0 else "-Inf"
+    if float(value).is_integer() and abs(value) < 1e15:
+        return str(int(value))
+    return f"{value:.6g}"
+
+
+def to_prometheus(dash: Dashboard, *, prefix: str = "orchestra") -> str:
+    """把 Dashboard 渲染成 Prometheus 文本格式（exposition 0.0.4，零依赖）。
+
+    - 计数类指标以 ``_total`` 结尾，TYPE 为 counter；比率/平均/分位为 gauge
+    - 分位用 ``{quantile="0.5"}`` 标签（与 ``percentile`` 同一最近秩算法，样本空时为 0）
+    - ``prefix`` 必须匹配 ``[a-zA-Z_:][a-zA-Z0-9_:]*``，非法直接 ValueError，
+      避免脏前缀拼进指标名把整个抓取页搞坏
+    """
+    if not isinstance(prefix, str) or not _PROM_NAME.fullmatch(prefix):
+        raise ValueError(f"非法的 Prometheus 指标前缀：{prefix!r}")
+    lines: list[str] = []
+
+    def emit(
+        name: str, help_text: str, kind: str, samples: list[tuple[str, float]]
+    ) -> None:
+        full = f"{prefix}_{name}"
+        lines.append(f"# HELP {full} {_prom_help(help_text)}")
+        lines.append(f"# TYPE {full} {kind}")
+        for labels, value in samples:
+            lines.append(f"{full}{labels} {_prom_number(value)}")
+
+    def quantiles(values: list[float], qs: tuple[float, ...]) -> list[tuple[str, float]]:
+        return [(f'{{quantile="{q:g}"}}', percentile(values, q * 100)) for q in qs]
+
+    emit("runs_total", "已完成 run 总数", "counter", [("", dash.runs)])
+    emit("subtasks_total", "已执行子任务总数", "counter", [("", dash.subtasks)])
+    emit("subtasks_failed_total", "失败子任务数", "counter", [("", dash.failed_subtasks)])
+    emit("subtasks_degraded_total", "降级子任务数", "counter", [("", dash.degraded_subtasks)])
+    emit("runs_degraded_total", "发生降级的 run 数", "counter", [("", dash.degraded_runs)])
+    emit("conflicts_total", "结论冲突数", "counter", [("", dash.conflicts)])
+    emit("conflicts_unresolved_total", "未裁决冲突数", "counter", [("", dash.unresolved_conflicts)])
+    emit("tokens_total", "累计消耗 token 数", "counter", [("", dash.total_tokens)])
+    emit("subtask_failure_rate", "子任务失败率（0-1）", "gauge", [("", dash.failure_rate)])
+    emit("run_degrade_rate", "run 降级率（0-1）", "gauge", [("", dash.degrade_rate)])
+    emit("conflict_rate", "run 冲突率（0-1）", "gauge", [("", dash.conflict_rate)])
+    emit(
+        "unresolved_conflict_rate",
+        "冲突未裁决率（0-1）",
+        "gauge",
+        [("", dash.unresolved_rate)],
+    )
+    emit("avg_tokens_per_run", "单 run 平均 token", "gauge", [("", dash.avg_tokens_per_run)])
+    emit(
+        "run_wall_ms",
+        "单次 run 墙钟耗时（毫秒，最近秩分位）",
+        "gauge",
+        quantiles(dash.wall_ms, (0.5, 0.95, 1.0)),
+    )
+    emit(
+        "subtask_elapsed_ms",
+        "子任务耗时（毫秒，最近秩分位）",
+        "gauge",
+        quantiles(dash.subtask_ms, (0.5, 0.95)),
+    )
+    return "\n".join(lines) + "\n"
