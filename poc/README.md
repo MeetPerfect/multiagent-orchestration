@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-257 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+300 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -17,7 +17,7 @@ PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 257 个用例
+python3 -m unittest discover -s tests -v                 # 300 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -111,6 +111,17 @@ Orchestrator(agents, store, config, gate=RecordingGate(your_gate))
 - 拒绝结果**不写幂等库**——补批后重跑能正常执行，不会一直读到旧拒绝
 - `RecordingGate` 记录每次请求与决定，可直接落审计日志
 
+**真实入口（HTTP）**：`approval_webhook.py` 的 `WebhookApprovalGate(url)` 把审批请求发到
+外部系统（IM 机器人 / 审批单回调），`mode="blocking"` 直接 POST 等结论、`mode="poll"` 先
+POST 建单再 GET 轮询状态——两种模式都只认 `approved is True` 的布尔，缺字段 / 字符串
+`"true"` / 非 2xx / 非 JSON / 未知状态一律 **fail-closed** 当拒绝。仓库自带一个可运行的
+审批台 `approval_desk.py`（`ApprovalDeskServer`，带浏览器页面，批准/拒绝按钮走 JSON API）：
+
+```bash
+PYTHONPATH=src python3 examples/approval_demo.py --port 8765          # 打开 http://127.0.0.1:8765/ 手动批
+PYTHONPATH=src python3 examples/approval_demo.py --auto --port 0      # 自动批准，验证链路
+```
+
 ## 跨进程扇出与 traceparent 透传
 
 本地 `asyncio.gather` 换成真进程时，最容易丢的是链路：消息头没带、重投时被清掉、
@@ -143,6 +154,11 @@ orch = Orchestrator(agents=..., store=..., ledger=ledger)
 - 入口检查额度，跑完按实际消耗记账；超限抛 `QuotaExceeded(code=DAILY_TOKEN_CAP)`
 - 超额的部分照样记账（账要真实），拒绝发生在下一次 run 的入口
 - 脚本里设 `ORCHESTRA_DAILY_TOKEN_CAP=2000000` 即生效，避免一次大规模扫描烧穿额度
+- **并发预占（堵 TOCTOU）**：`reserve_ratio=0.5` 时每次 run 在入口原子预占
+  `daily_tokens × 0.5`，第二个并发 run 立刻被拒，而不是两个都放行、跑完记两倍账。
+  正常结束 `settle(实际消耗)` 退还差额；异常 / 取消走 `release()` 全额退还
+  （两者幂等）。`snapshot()` 多返回 `reserved` 与 `available` 两个字段。
+  默认 `reserve_ratio=0` 等价旧行为；旧 `ledger.db` 打开时自动 `ALTER TABLE` 补列。
 
 ## 渲染与注入防护
 
@@ -151,6 +167,21 @@ orch = Orchestrator(agents=..., store=..., ledger=ledger)
 - HTML：所有模型与路径文本走 `html.escape`，`<script>` 只会显示成文本
 - CSV：首字符命中 `= + - @ \t \r` 前置单引号，防止 Excel/Sheets 把结论当公式执行
 - 用法：`PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --out r.html --csv r.csv`
+
+## findings 质量抽检
+
+指标好看不等于结论有用。`quality.py` 把真实录音里的 findings 做成可人工核对的抽检表：
+
+```bash
+PYTHONPATH=src python3 -m orchestra.quality --export sheet.csv --n 10   # 导出标注表（确定性抽样）
+PYTHONPATH=src python3 -m orchestra.quality --score sheet.csv            # 填完 label 后算准确率
+```
+
+- 抽样确定：先按 `(key, shard, finding_id)` 排序再用固定 seed 采样，同 seed 再抽一次样本不变
+- 标注表列：`finding_id,shard,key,value,confidence,label,note`；`label` 空着不算进分母
+- 输出：总体准确率 + 按置信度桶（90-100% / 80-89% …）与按 shard 的分组，方便看
+  "高置信度是不是真的更准"——如果 90%+ 那条也不准，置信度就是摆设
+- `parse_label` 接受 `correct/1/true/y/yes/对` 与 `wrong/0/false/n/no/错`，大小写不敏感
 
 ## 看板指标
 
@@ -221,11 +252,14 @@ src/orchestra/
   regression.py    fixtures 回放、四项指标、基线快照与回退判定
   report.py        看板汇总：失败率、降级率、冲突率、单任务成本、p50/p95 墙钟
   approval.py      高危操作审批闸门，未配置/超时/异常一律 fail-closed
+  approval_webhook.py  HTTP 审批入口：blocking POST / poll 轮询，一切异常 fail-closed
+  approval_desk.py     内存审批台：工单账本 + ThreadingHTTPServer + 浏览器审批页
   checkpoint.py    run 级断点续跑：每完成一个子任务落一次状态，重启后跳过已完成分支
   tools.py         工具注册表 + 角色白名单 + 预算计数 + 不可信输出包装
   credentials.py   按任务签发凭证：scope / 有效期 / task_id 三重校验
   quota.py         并发配额：租户在途上限、子任务数上限，超限拒绝而非排队
-  ledger.py        租户×天 token 账本（SQLite 落盘），入口检查 + 实际记账
+  ledger.py        租户×天 token 账本（SQLite 落盘），入口检查 + 预占-结算 + 实际记账
+  quality.py       findings 质量抽检：确定性抽样、标注表导出、准确率与校准分桶
   mq.py            SQLite 队列：at-least-once、可见性超时、死信，消息头随消息落盘
   worker.py        独立进程消费者，从消息头续上 trace，结果回传同样带头
   dispatch.py      MQDispatcher：投递子任务并回收结果，语义对齐 Orchestrator.run
@@ -236,8 +270,8 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             257 个用例，覆盖下面判据
-fixtures/          regression.jsonl（12 个用例）+ baseline.json（快照）
+tests/             300 个用例，覆盖下面判据
+fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py
 deploy/            otelcol.yaml + verify-otel.sh（一键联调）
@@ -300,6 +334,6 @@ Collector 里的 id 与本地采集器完全一致，才能做"导出内容 == �
 
 ## 未做（下一步）
 
-- 审批闸门接真实入口（IM / 邮件回调），接口已定，缺真实实现
-- findings 质量抽检：真实结论尚无人工标注，准确率未知
+- 真实 findings 的人工标注还没做：抽检表与评分工具已就绪（`quality.py`），但 10 条真实结论的 label 仍需人工填
+- 模型输出进 SQL / shell sink 的转义：HTML / CSV 已做（`render_html.py`），其余需要接具体下游再写有意义的测试
 - 换 Kafka / RabbitMQ 时把 `mq.py` 换掉即可，`dispatch.py` 的语义不用动

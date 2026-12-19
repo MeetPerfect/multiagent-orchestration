@@ -71,20 +71,29 @@ class Orchestrator:
     async def run(
         self, task_id: str, subtasks: list[Subtask], *, tenant: str = "default"
     ) -> TaskRun:
-        if self.ledger is not None:
-            # 入口拦截：额度已耗尽就别再发请求，否则每片都白跑一次
-            self.ledger.check(tenant)
-
-        if self.quota is not None:
-            self.quota.check_subtask_count(len(subtasks))
-            async with self.quota.slot(tenant):
+        # 入口检查 + 预占合成一个原子动作：额度已耗尽就别再发请求；同时占住
+        # 本次 run 的预估额度，避免两个并发 run 都在入口读到"还有额度"
+        reservation = (
+            self.ledger.reserve(tenant, self.ledger.config.reserve_per_run)
+            if self.ledger is not None
+            else None
+        )
+        try:
+            if self.quota is not None:
+                self.quota.check_subtask_count(len(subtasks))
+                async with self.quota.slot(tenant):
+                    run = await self._run_inner(task_id, subtasks)
+            else:
                 run = await self._run_inner(task_id, subtasks)
-        else:
-            run = await self._run_inner(task_id, subtasks)
+        except BaseException:
+            # 任何异常路径（含取消）都必须退还预占，否则额度会永久泄漏
+            if reservation is not None:
+                reservation.release()
+            raise
 
-        if self.ledger is not None:
-            # 按实际消耗记账；超额也记真实账，由下一次 run 的入口检查拒绝
-            self.ledger.charge(tenant, run.total_tokens)
+        if reservation is not None:
+            # 按实际消耗结算并退还差额；超额也记真实账，由下一次 run 的入口检查拒绝
+            reservation.settle(run.total_tokens)
         return run
 
     async def _run_inner(self, task_id: str, subtasks: list[Subtask]) -> TaskRun:
