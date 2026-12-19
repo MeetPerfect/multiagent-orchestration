@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-376 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+390 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -19,7 +19,7 @@ PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 376 个用例
+python3 -m unittest discover -s tests -v                 # 390 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -130,6 +130,11 @@ PYTHONPATH=src python3 examples/approval_demo.py --auto --port 0      # 自动�
 审批台页面回 `Content-Security-Policy`（`frame-ancestors 'none'`）/ `X-Frame-Options: DENY` /
 `X-Content-Type-Options: nosniff` / `Referrer-Policy: no-referrer`；按钮的 `onclick` 里
 ticket id 经 HTML 属性转义（之前 JSON 引号直接嵌进双引号属性会把 `onclick` 截断，按钮点了没反应）。
+
+**审批审计**：`ApprovalDesk(audit_path="approvals.jsonl")` 把建单（`created`）、决策（`decided`）、
+重复决策被无视（`decide_ignored`）逐行追加 JSONL；`load_audit(path) -> list[dict]` 读回（坏行抛
+`ValueError` 带行号）。审计 **fail-closed**：先写盘再改内存状态，写失败直接抛 `OSError`、工单
+保持 `pending`——宁可拒批也不留"批了却没痕迹"的记录。`approval_demo.py --audit <path>` 可直接试。
 
 ## 跨进程扇出与 traceparent 透传
 
@@ -287,7 +292,7 @@ src/orchestra/
   report.py        看板汇总：失败率、降级率、冲突率、单任务成本、p50/p95 墙钟 + Prometheus 文本导出
   approval.py      高危操作审批闸门，未配置/超时/异常一律 fail-closed
   approval_webhook.py  HTTP 审批入口：blocking POST / poll 轮询，一切异常 fail-closed
-  approval_desk.py     内存审批台：工单账本 + ThreadingHTTPServer + 浏览器审批页
+  approval_desk.py     内存审批台：工单账本 + ThreadingHTTPServer + 浏览器审批页 + JSONL 审计（fail-closed）
   checkpoint.py    run 级断点续跑：每完成一个子任务落一次状态，重启后跳过已完成分支
   tools.py         工具注册表 + 角色白名单 + 预算计数 + 不可信输出包装
   credentials.py   按任务签发凭证：scope / 有效期 / task_id 三重校验
@@ -305,7 +310,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             376 个用例，覆盖下面判据
+tests/             390 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py

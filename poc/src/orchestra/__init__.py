@@ -15,7 +15,7 @@ from .approval import (
     RecordingGate,
     request_approval,
 )
-from .approval_desk import ApprovalDesk, ApprovalDeskServer
+from .approval_desk import ApprovalDesk, ApprovalDeskServer, load_audit
 from .approval_webhook import WebhookApprovalGate
 from .budget import Budget, BudgetLimits
 from .checkpoint import NullCheckpointStore, RunState, SqliteCheckpointStore
@@ -125,6 +125,7 @@ __all__ = [
     "call_with_retry",
     "export_label_sheet",
     "ledger_from_env",
+    "load_audit",
     "load_recordings",
     "load_report",
     "merge_results",

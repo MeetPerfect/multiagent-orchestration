@@ -24,6 +24,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Self
 from urllib.parse import urlparse
 
@@ -52,17 +53,59 @@ class Ticket:
         }
 
 
-class ApprovalDesk:
-    """内存里的审批单账本。线程安全：HTTP 线程与调用方线程都会读写。"""
+def load_audit(path: str | Path) -> list[dict[str, Any]]:
+    """读审计 JSONL：文件不存在返回 []；坏行抛 ValueError（带行号），不静默吞掉审计。"""
+    p = Path(path)
+    if not p.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    with p.open(encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"审计日志第 {lineno} 行不是合法 JSON: {exc}") from exc
+            if not isinstance(rec, dict):
+                raise ValueError(f"审计日志第 {lineno} 行不是 JSON 对象")  # noqa: TRY004  数据内容错误，调用方统一按 ValueError 处理
+            out.append(rec)
+    return out
 
-    def __init__(self) -> None:
+
+class ApprovalDesk:
+    """内存里的审批单账本。线程安全：HTTP 线程与调用方线程都会读写。
+
+    可选 ``audit_path``：把每次建单 / 决策追加写成 JSONL 审计文件（append-only）。
+    审计是 fail-closed 的——先落盘再改内存状态，写失败直接抛 OSError、工单保持原样，
+    宁可拒批也不留下"批了但没痕迹"的记录。
+    """
+
+    def __init__(self, *, audit_path: str | Path | None = None) -> None:
         self._lock = threading.Lock()
         self._tickets: dict[str, Ticket] = {}
         self._decided = threading.Condition(self._lock)
+        self.audit_path = Path(audit_path) if audit_path is not None else None
+
+    def _audit(self, event: str, **fields: Any) -> None:
+        """追加一行 JSONL 审计（调用方持锁）；没配 audit_path 时 no-op。"""
+        if self.audit_path is None:
+            return
+        record = {"event": event, "ts": time.time(), **fields}
+        self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.audit_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     def create(self, request: dict[str, Any]) -> Ticket:
         with self._lock:
             ticket = Ticket(id=uuid.uuid4().hex[:12], request=dict(request or {}))
+            self._audit(
+                "created",
+                ticket_id=ticket.id,
+                created_at=ticket.created_at,
+                request=ticket.request,
+            )
             self._tickets[ticket.id] = ticket
             return ticket
 
@@ -79,11 +122,32 @@ class ApprovalDesk:
                 return None
             if ticket.status != "pending":
                 # 已决的单子不允许翻案：重复决定一律拒绝，避免"先批后拒"把审计搞乱
+                self._audit(
+                    "decide_ignored",
+                    ticket_id=ticket.id,
+                    attempted_status="approved" if approved else "denied",
+                    operator=operator,
+                    reason=reason,
+                    current_status=ticket.status,
+                )
                 return ticket
-            ticket.status = "approved" if approved else "denied"
-            ticket.operator = operator or "unknown"
-            ticket.reason = reason or ("同意" if approved else "拒绝")
-            ticket.decided_at = time.time()
+            new_status = "approved" if approved else "denied"
+            final_operator = operator or "unknown"
+            final_reason = reason or ("同意" if approved else "拒绝")
+            decided_at = time.time()
+            # 先落审计再改内存状态：审计写失败 → 异常上抛，工单保持 pending
+            self._audit(
+                "decided",
+                ticket_id=ticket.id,
+                status=new_status,
+                operator=final_operator,
+                reason=final_reason,
+                decided_at=decided_at,
+            )
+            ticket.status = new_status
+            ticket.operator = final_operator
+            ticket.reason = final_reason
+            ticket.decided_at = decided_at
             self._decided.notify_all()
             return ticket
 
