@@ -19,7 +19,7 @@ from typing import Any, ClassVar
 
 from .agents import AgentOutput
 from .budget import Budget
-from .errors import BudgetExceeded, FatalError, RetryableError
+from .errors import BudgetExceeded, FatalError, OrchestrationError, RetryableError
 from .models import Subtask
 
 # (status, body) 或 (status, body, retry_after_header)：三元组用于把
@@ -92,6 +92,7 @@ class OpenAICompatClient:
         response_format: str | None = "json_object",
         max_tokens: int | None = None,
         timeout: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """timeout 是"这条链还愿意等多久"，与客户端默认值取较小值。
 
@@ -108,6 +109,9 @@ class OpenAICompatClient:
             payload["max_tokens"] = max_tokens
         if response_format:
             payload["response_format"] = {"type": response_format}
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
 
         headers = {
             "Content-Type": "application/json",
@@ -185,10 +189,62 @@ class LLMAgent:
     temperature: float = 0.2
     max_output_tokens: int = 2_000
     prompt_template: str = "{input}"
-    _last_messages: list[dict[str, str]] = field(default_factory=list)
+    # 给了工具箱才允许模型发起 tool call；没给就纯文本，行为与之前完全一致
+    toolbox: Any = None
+    max_tool_rounds: int = 3
+    _last_messages: list[dict[str, Any]] = field(default_factory=list)
+
+    def _tool_specs(self) -> list[dict[str, Any]] | None:
+        if self.toolbox is None:
+            return None
+        specs = []
+        for spec in self.toolbox.available():
+            specs.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": spec.name,
+                        "description": spec.description or f"工具 {spec.name}",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                }
+            )
+        return specs or None
+
+    async def _run_tools(
+        self, messages: list[dict[str, Any]], tool_calls: list[dict[str, Any]], budget: Budget
+    ) -> None:
+        """执行模型发起的工具调用，把结果作为**不可信数据**回填。
+
+        被拒绝的调用（白名单/scope/预算）不是异常退出，而是把错误也回填给模型——
+        模型需要看到"你不能调这个"，否则它会一直重试同一个越权工具。
+        """
+        for call in tool_calls:
+            fn = (call or {}).get("function") or {}
+            name = str(fn.get("name") or "")
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            try:
+                result = await self.toolbox.call(name, args if isinstance(args, dict) else {})
+                content = result.as_prompt_block()
+            except OrchestrationError as exc:
+                content = (
+                    f'<tool_error code="{exc.code}">{exc}</tool_error>\n'
+                    f"（该调用已被编排层拒绝，不得重试同一越权工具）"
+                )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.get("id") or name,
+                    "name": name,
+                    "content": content,
+                }
+            )
 
     async def run(self, subtask: Subtask, budget: Budget) -> AgentOutput:
-        messages = [
+        messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.system_prompt},
             {"role": "user", "content": self.prompt_template.format(input=subtask.input)},
         ]
@@ -206,17 +262,45 @@ class LLMAgent:
         max_tokens = min(self.max_output_tokens, remaining)
         # 把剩余墙钟传下去：client 侧取 min(默认 timeout, 剩余)，不让单次调用
         # 吃掉整条链的时间预算
-        data = await self.client.complete(
-            messages,
-            temperature=self.temperature,
-            max_tokens=max_tokens,
-            timeout=budget.remaining_seconds(),
-        )
-        text, tokens = self._parse_choice(data)
-        budget.consume_tokens(tokens)
+        # 工具调用和 token 必须记在同一本账上：toolbox 建的时候可能拿到了别的
+        # Budget 实例，这里统一成当前子任务的预算，否则工具次数不受这条链约束
+        if self.toolbox is not None:
+            self.toolbox.budget = budget
 
+        tool_specs = self._tool_specs()
+        tokens_used = 0
+        text = ""
+        for _round in range(self.max_tool_rounds + 1):
+            data = await self.client.complete(
+                messages,
+                temperature=self.temperature,
+                max_tokens=max_tokens,
+                timeout=budget.remaining_seconds(),
+                tools=tool_specs,
+            )
+            text, tokens = self._parse_choice(data)
+            budget.consume_tokens(tokens)
+            tokens_used += tokens
+
+            tool_calls = _extract_tool_calls(data)
+            if not tool_calls or self.toolbox is None:
+                break
+            if _round >= self.max_tool_rounds:
+                # 已经是最后一轮：再执行工具也拿不到下一轮答复，白花预算，直接收手
+                break
+            messages.append(
+                {"role": "assistant", "content": text or "", "tool_calls": tool_calls}
+            )
+            await self._run_tools(messages, tool_calls, budget)
+
+        self._last_messages = messages
         summary, findings = parse_structured(text)
-        return AgentOutput(text=summary, tokens=tokens, tool_calls=0, findings=findings)
+        return AgentOutput(
+            text=summary,
+            tokens=tokens_used,
+            tool_calls=budget.tool_calls_used,
+            findings=findings,
+        )
 
     @staticmethod
     def _parse_choice(data: dict[str, Any]) -> tuple[str, int]:
@@ -227,6 +311,14 @@ class LLMAgent:
         usage = data.get("usage") or {}
         tokens = int(usage.get("total_tokens") or usage.get("completion_tokens") or 0)
         return text, tokens
+
+
+def _extract_tool_calls(data: dict[str, Any]) -> list[dict[str, Any]]:
+    try:
+        calls = data["choices"][0]["message"].get("tool_calls") or []
+    except (KeyError, IndexError, TypeError):
+        return []
+    return [c for c in calls if isinstance(c, dict)]
 
 
 def parse_structured(text: str) -> tuple[str, list[dict[str, Any]]]:
