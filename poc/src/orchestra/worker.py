@@ -102,9 +102,17 @@ def main() -> None:
     ap.add_argument("--max", type=int, default=1, help="最多处理多少条")
     ap.add_argument("--max-attempts", type=int, default=3)
     ap.add_argument("--result-topic", help="处理完成后把结果投到这个 topic（带 traceparent）")
+    ap.add_argument("--redrive-dead", action="store_true", help="开始消费前把死信重放回 ready（attempts 归零）")
+    ap.add_argument("--purge-dead", action="store_true", help="开始消费前物理删除死信")
     args = ap.parse_args()
 
     q = SQLiteQueue(args.queue)
+    if args.redrive_dead:
+        n = q.redrive(args.topic)
+        print(json.dumps({"action": "redrive-dead", "topic": args.topic, "count": n}, ensure_ascii=False))
+    if args.purge_dead:
+        n = q.purge_dead(args.topic)
+        print(json.dumps({"action": "purge-dead", "topic": args.topic, "count": n}, ensure_ascii=False))
     handled = 0
     while handled < args.max:
         msg = q.consume(args.topic)
