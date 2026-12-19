@@ -74,6 +74,22 @@ class SqliteResultStore:
     def count(self) -> int:
         return self._conn.execute("SELECT COUNT(*) FROM subtask_result").fetchone()[0]
 
+    def purge_expired(self, now: float | None = None) -> int:
+        """批量清掉过期条目，返回删除条数。
+
+        ``get`` 里的惰性删除只覆盖「又被访问到」的 key——一个过期后再也不会被查的
+        结论会永远留在表里（SQLite 文件只增不减）。需要定期扫一次。没设 TTL 时
+        没有"过期"这个概念，直接返回 0。
+        """
+        if self.ttl_s is None:
+            return 0
+        cutoff = (time.time() if now is None else now) - self.ttl_s
+        cur = self._conn.execute("DELETE FROM subtask_result WHERE created_at < ?", (cutoff,))
+        self._conn.commit()
+        removed = max(0, cur.rowcount or 0)
+        self.expired += removed
+        return removed
+
     def close(self) -> None:
         self._conn.close()
 
@@ -91,6 +107,9 @@ class NullResultStore:
 
     def put(self, key: str, result: SubtaskResult) -> None:
         return None
+
+    def purge_expired(self, now: float | None = None) -> int:
+        return 0
 
     def close(self) -> None:
         return None
