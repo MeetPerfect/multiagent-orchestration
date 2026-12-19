@@ -26,7 +26,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 单测 | **371 个用例全绿**（Python 3.11 / 3.12 / 3.13 三档矩阵） |
+| 单测 | **376 个用例全绿**（Python 3.11 / 3.12 / 3.13 三档矩阵） |
 | CI | 3.11/3.12/3.13 矩阵跑 unittest + 回归回放（回退即失败）+ golden 回放（离线）+ 跨进程 traceparent 验收；另有 lint（ruff，阻断）、覆盖率（只报告）、安装冒烟（含审批台 demo 与质量抽检导出） |
 | 真实模型 | 已接入（OpenAI 兼容中转，`gpt-5.6`），真实代码库跑通 |
 | 真实验证 | SimCRUD（43 文件 / 3339 行）、xiaohongshu（463 文件 / 29244 行） |
@@ -73,7 +73,7 @@
 
 ```bash
 cd poc
-python3 -m unittest discover -s tests -v          # 371 个用例，零依赖
+python3 -m unittest discover -s tests -v          # 376 个用例，零依赖
 PYTHONPATH=src python3 -m orchestra.cli --runs 2  # 跑两次，第二次全部命中缓存
 PYTHONPATH=src python3 -m orchestra.replay        # 回归回放，回退则退出码 1
 PYTHONPATH=src python3 -m orchestra.live_replay   # 真实输出 golden 回放，不联网
@@ -104,7 +104,7 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 ├── docs/adr/                架构决策记录
 └── poc/
     ├── src/orchestra/       编排层（orchestrator/merger/budget/idempotency/...）
-    ├── tests/               371 个用例
+    ├── tests/               376 个用例
     ├── fixtures/            回归集 + 真实模型 golden 录制
     └── examples/            live_run / live_scan / record_live / mq_demo / approval_demo
 ```

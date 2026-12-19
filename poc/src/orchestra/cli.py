@@ -14,9 +14,10 @@ from .budget import BudgetLimits
 from .idempotency import NullResultStore, SqliteResultStore
 from .ledger import LedgerConfig, TokenLedger, ledger_from_env
 from .merger import merge_results
-from .models import Subtask, SubtaskKind
+from .models import Subtask, SubtaskKind, TaskRun
 from .orchestrator import Orchestrator, OrchestratorConfig
 from .quota import QuotaExceeded
+from .report import aggregate, to_prometheus
 from .retry import RetryPolicy
 from .tracing import SpanCollector
 
@@ -45,13 +46,23 @@ async def main() -> None:
     parser.add_argument("--ledger", default=":memory:", help="token 账本路径，默认内存")
     parser.add_argument("--daily-tokens", type=int, default=0, help="日 token 上限；>0 才启用账本")
     parser.add_argument("--reserve-ratio", type=float, default=0.0, help="单次 run 预占比例")
+    parser.add_argument(
+        "--reservation-lease-s", type=float, default=3600.0, help="预占租约秒数（默认 3600）"
+    )
+    parser.add_argument("--prometheus", action="store_true", help="结束时输出 Prometheus 文本指标")
     args = parser.parse_args()
+    if args.reservation_lease_s <= 0:
+        parser.error("--reservation-lease-s 必须为正数")
 
     store = SqliteResultStore(args.db) if args.db != "none" else NullResultStore()
     ledger = (
         TokenLedger(
             args.ledger,
-            LedgerConfig(daily_tokens=args.daily_tokens, reserve_ratio=args.reserve_ratio),
+            LedgerConfig(
+                daily_tokens=args.daily_tokens,
+                reserve_ratio=args.reserve_ratio,
+                reservation_lease_s=args.reservation_lease_s,
+            ),
         )
         if args.daily_tokens > 0
         else ledger_from_env(args.ledger)
@@ -82,7 +93,7 @@ async def main() -> None:
         ledger=ledger,
     )
 
-    run = None
+    runs: list[TaskRun] = []
     for i in range(args.runs):
         # 每次 run 各开一条 trace：复用同一条的话，两次运行在 Collector 侧
         # 会挂成一条"内部互相穿插"的长 trace，没法按 run 下钻
@@ -92,6 +103,7 @@ async def main() -> None:
         except QuotaExceeded as exc:
             print(f"\n=== run {i + 1} 被拒：日预算已耗尽（{exc.code}）===")
             break
+        runs.append(run)
         print(f"\n=== run {i + 1} ===")
         print(json.dumps(run.summary(), ensure_ascii=False, indent=2))
         if ledger is not None:
@@ -101,12 +113,17 @@ async def main() -> None:
                 f"limit={snap['limit']} available={snap['available']}"
             )
 
-    if run is None:
+    if args.prometheus:
+        print("\n=== prometheus ===")
+        print(to_prometheus(aggregate(runs)), end="")
+
+    if not runs:
         store.close()
         if ledger is not None:
             ledger.close()
         return
 
+    run = runs[-1]
     report = merge_results(run.task_id, run.results)
     print("\n=== merge ===")
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
