@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-300 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+314 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -17,7 +17,7 @@ PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 300 个用例
+python3 -m unittest discover -s tests -v                 # 314 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -168,6 +168,17 @@ orch = Orchestrator(agents=..., store=..., ledger=ledger)
 - CSV：首字符命中 `= + - @ \t \r` 前置单引号，防止 Excel/Sheets 把结论当公式执行
 - 用法：`PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --out r.html --csv r.csv`
 
+**SQL / shell sink**（`sinks.py`）——原则一条：模型输出永远是值，不是语法：
+
+- SQL 值只走命名参数绑定（`query(conn, "INSERT ... VALUES (:k, :v)", {...})`），值里的
+  `'`、`;`、`--` 绑定后只是数据；语句里出现 `;` 直接拒（只允许单条）
+- SQL 标识符（表名/列名）不能绑定，只能走 `sql_ident(name, allowed=[...])` 白名单
+  （字符集 `[A-Za-z_][A-Za-z0-9_]*` + 长度 ≤ 64），非法形状抛 `UnsafeSinkError`
+- shell 命令走 `run_command(argv, allowed=[...])`：`shell=False`，参数只作为 argv 元素
+  传入，`;` / `|` / `$(...)` / 反引号都不被解释；命令名（basename）必须在白名单内；
+  超时抛 `TimeoutExpired`，非零退出码原样返回不抛
+- 白名单粒度是命令名：别把 `python3` / `sh` 这类解释器放进去（等于全放行）
+
 ## findings 质量抽检
 
 指标好看不等于结论有用。`quality.py` 把真实录音里的 findings 做成可人工核对的抽检表：
@@ -265,12 +276,13 @@ src/orchestra/
   dispatch.py      MQDispatcher：投递子任务并回收结果，语义对齐 Orchestrator.run
   live_replay.py   真实模型 golden 回放：状态 / token 记账 / 关键结论 / 冲突数
   render_html.py   报告渲染：HTML 全量转义 + CSV 公式注入中和
+  sinks.py         SQL / shell sink 防注入：参数绑定 + 标识符/命令白名单
   llm.py           OpenAI 兼容客户端 + LLMAgent，HTTP 错误映射到可重试/致命
   tracing.py       agent.{role}.{step} span、W3C traceparent、补发根 span
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             300 个用例，覆盖下面判据
+tests/             314 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py
@@ -335,5 +347,4 @@ Collector 里的 id 与本地采集器完全一致，才能做"导出内容 == �
 ## 未做（下一步）
 
 - 真实 findings 的人工标注还没做：抽检表与评分工具已就绪（`quality.py`），但 10 条真实结论的 label 仍需人工填
-- 模型输出进 SQL / shell sink 的转义：HTML / CSV 已做（`render_html.py`），其余需要接具体下游再写有意义的测试
 - 换 Kafka / RabbitMQ 时把 `mq.py` 换掉即可，`dispatch.py` 的语义不用动
