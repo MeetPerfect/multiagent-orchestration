@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-320 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+325 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -17,7 +17,7 @@ PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 320 个用例
+python3 -m unittest discover -s tests -v                 # 325 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -153,7 +153,8 @@ orch = Orchestrator(agents=..., store=..., ledger=ledger)
 
 - 入口检查额度，跑完按实际消耗记账；超限抛 `QuotaExceeded(code=DAILY_TOKEN_CAP)`
 - 超额的部分照样记账（账要真实），拒绝发生在下一次 run 的入口
-- 脚本里设 `ORCHESTRA_DAILY_TOKEN_CAP=2000000` 即生效，避免一次大规模扫描烧穿额度
+- 脚本里设 `ORCHESTRA_DAILY_TOKEN_CAP=2000000` 即生效，避免一次大规模扫描烧穿额度；
+  再设 `ORCHESTRA_RESERVE_RATIO=0.25` 开启单次 run 预占（`ledger_from_env()` 统一读这两个变量，live_scan 已接入）
 - **并发预占（堵 TOCTOU）**：`reserve_ratio=0.5` 时每次 run 在入口原子预占
   `daily_tokens × 0.5`，第二个并发 run 立刻被拒，而不是两个都放行、跑完记两倍账。
   正常结束 `settle(实际消耗)` 退还差额；异常 / 取消走 `release()` 全额退还
@@ -289,7 +290,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             320 个用例，覆盖下面判据
+tests/             325 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py

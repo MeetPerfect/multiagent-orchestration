@@ -142,14 +142,15 @@ async def run(args) -> int:
     agents = {"scanner": LLMAgent(role="scanner", client=client, system_prompt=SYSTEM)}
     store = SqliteCheckpointStore(args.state)
 
-    ledger = None
-    daily_cap = os.environ.get("ORCHESTRA_DAILY_TOKEN_CAP")
-    if daily_cap:
-        from orchestra.ledger import LedgerConfig, TokenLedger
+    from orchestra.ledger import ledger_from_env
 
-        ledger = TokenLedger(args.ledger, LedgerConfig(daily_tokens=int(daily_cap)))
+    ledger = ledger_from_env(args.ledger)
+    if ledger is not None:
         snap = ledger.snapshot("local")
-        print(f"  日预算: 已用 {snap['used']} / 上限 {snap['limit']}（{snap['day']}）")
+        print(
+            f"  日预算: 已用 {snap['used']} 已预占 {snap['reserved']} / 上限 {snap['limit']}"
+            f"（可用 {snap['available']}，{snap['day']}）"
+        )
 
     # 设了 OTEL_EXPORT_ENDPOINT 就把 span 真导进 Collector（deploy/otelcol.yaml）
     collector = None
@@ -238,6 +239,13 @@ async def run(args) -> int:
         print(f"  token={single_run.total_tokens} 墙钟={single_wall}ms 状态={single_run.status.value}")
     else:
         print("\n=== 单 agent 对照：已跳过（--no-single）===")
+
+    if ledger is not None:
+        snap = ledger.snapshot("local")
+        print(
+            f"\n=== 账本 ===\n  已用 {snap['used']} 已预占 {snap['reserved']} / 上限 {snap['limit']}"
+            f"（可用 {snap['available']}）"
+        )
 
     dash = aggregate([run_res]).to_dict()
     print("\n=== 看板 ===")

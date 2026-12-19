@@ -14,9 +14,10 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -247,3 +248,25 @@ class Reservation:
                 """,
                 (self.amount, self.tenant, self.day),
             )
+
+
+def ledger_from_env(
+    path: str = "ledger.db",
+    *,
+    env: Mapping[str, str] | None = None,
+) -> TokenLedger | None:
+    """从环境变量构造日预算账本：没设 ``ORCHESTRA_DAILY_TOKEN_CAP`` 返回 None。
+
+    - ``ORCHESTRA_DAILY_TOKEN_CAP``：日 token 上限（整数，必填才启用账本）
+    - ``ORCHESTRA_RESERVE_RATIO``：单次 run 的预占比例（默认 0；长跑/并发场景
+      建议 0.1–0.5，让第二个并发 run 在入口就被预占挡住）
+
+    把读环境变量的逻辑放这里，是为了 examples 与测试共用同一套口径——
+    之前 live_scan 自己拼 LedgerConfig，预占比例没法配。
+    """
+    e = os.environ if env is None else env
+    cap = (e.get("ORCHESTRA_DAILY_TOKEN_CAP") or "").strip()
+    if not cap:
+        return None
+    ratio_raw = (e.get("ORCHESTRA_RESERVE_RATIO") or "").strip() or "0"
+    return TokenLedger(path, LedgerConfig(daily_tokens=int(cap), reserve_ratio=float(ratio_raw)))
