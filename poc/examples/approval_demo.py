@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import sys
 import threading
 import time
 
@@ -21,10 +22,8 @@ from orchestra.approval_desk import ApprovalDesk, ApprovalDeskServer
 from orchestra.approval_webhook import WebhookApprovalGate
 from orchestra.budget import BudgetLimits
 from orchestra.idempotency import NullResultStore
-from orchestra.models import Subtask, SubtaskKind
+from orchestra.models import Status, Subtask, SubtaskKind
 from orchestra.orchestrator import Orchestrator, OrchestratorConfig
-
-SYSTEML = []
 
 
 def subtask() -> Subtask:
@@ -53,7 +52,7 @@ def auto_approver(desk: ApprovalDesk) -> None:
     threading.Thread(target=worker, daemon=True).start()
 
 
-async def main() -> None:
+async def main() -> int:
     parser = argparse.ArgumentParser(description="审批闸门走 HTTP 审批台")
     parser.add_argument("--port", type=int, default=8765, help="审批台监听端口")
     parser.add_argument("--auto", action="store_true", help="后台自动批准（仅演示）")
@@ -92,7 +91,9 @@ async def main() -> None:
             f"审批记录: subtask={req.subtask_id} approved={decision.approved} "
             f"operator={decision.operator} reason={decision.reason}"
         )
+    # 未获批准（拒绝/超时）退出码非零——CI 冒烟与脚本里能当判据用
+    return 0 if result.status == Status.OK else 1
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))
