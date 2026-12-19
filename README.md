@@ -26,7 +26,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 单测 | **237 个用例全绿**（Python 3.11 / 3.12 / 3.13 三档矩阵） |
+| 单测 | **252 个用例全绿**（Python 3.11 / 3.12 / 3.13 三档矩阵） |
 | CI | 3.11/3.12/3.13 矩阵跑 unittest + 回归回放（回退即失败）+ golden 回放（离线）+ 跨进程 traceparent 验收；另有 lint（ruff，阻断）、覆盖率（只报告）、安装冒烟 |
 | 真实模型 | 已接入（OpenAI 兼容中转，`gpt-5.6`），真实代码库跑通 |
 | 真实验证 | SimCRUD（43 文件 / 3339 行）、xiaohongshu（463 文件 / 29244 行） |
@@ -51,7 +51,7 @@
 
 ## 功能清单
 
-**执行与容错**：扇出-汇聚、异常收敛成 `SubtaskResult`（单分支不炸整池）、三级预算（token/墙钟/工具调用）、幂等键（含 role/model/prompt 版本）+ TTL（过期即删、按未命中处理）+ SQLite 主键、仅可重试错误的指数退避、run 级断点续跑、并发配额（拒绝不排队）、租户日预算账本。
+**执行与容错**：扇出-汇聚、异常收敛成 `SubtaskResult`（单分支不炸整池）、三级预算（token/墙钟/工具调用）、幂等键（含 role/model/prompt 版本）+ TTL（过期即删、按未命中处理）+ SQLite 主键、仅可重试错误的指数退避 + 服务端 `Retry-After` 优先 + 退避不越过剩余墙钟、run 级断点续跑、并发配额（拒绝不排队）、租户日预算账本。
 
 **协作与安全**：工具白名单、按任务签发凭证（scope/有效期/撤销/跨任务）、高危操作审批闸门（fail-closed + 审计）、不可信工具输出包装、模型输出进 HTML/CSV 的 sink 转义与公式注入中和。
 
@@ -73,7 +73,7 @@
 
 ```bash
 cd poc
-python3 -m unittest discover -s tests -v          # 237 个用例，零依赖
+python3 -m unittest discover -s tests -v          # 252 个用例，零依赖
 PYTHONPATH=src python3 -m orchestra.cli --runs 2  # 跑两次，第二次全部命中缓存
 PYTHONPATH=src python3 -m orchestra.replay        # 回归回放，回退则退出码 1
 PYTHONPATH=src python3 -m orchestra.live_replay   # 真实输出 golden 回放，不联网
@@ -104,7 +104,7 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 ├── docs/adr/                架构决策记录
 └── poc/
     ├── src/orchestra/       编排层（orchestrator/merger/budget/idempotency/...）
-    ├── tests/               237 个用例
+    ├── tests/               252 个用例
     ├── fixtures/            回归集 + 真实模型 golden 录制
     └── examples/            live_run / live_scan / record_live / mq_demo
 ```
@@ -124,6 +124,8 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 | 换模型命中旧缓存 | 改了模型/prompt，同一输入仍拿到旧结论 | `model_id` / `prompt_version` 进幂等键 |
 | 两次 run 共用一条 trace | Collector 侧看到"一个几小时长、内部穿插"的 trace，没法按 run 下钻 | 每次 run `begin_trace()` 开新 trace |
 | 重试在 trace 里不可见 | "重试救回了多少"只能靠日志反推 | 失败尝试各发一条 `agent.{role}.attempt` span |
+| 服务端说了等 30 秒，我们等 1 秒 | 按自己的曲线重试，窗口内必然再撞一次限流 | 有 `Retry-After` 就以它为准，不做抖动 |
+| 墙钟只剩 5 秒，单次调用照等 60 秒 | 预算拦得住 token，拦不住时间 | 客户端 timeout 取 `min(默认, 剩余墙钟)`；退避若超出剩余预算直接失败 |
 | 单 agent 基线在规模上不可行 | 12 片累计上下文推到百万 token 级 | `--no-single`，把规模上限本身当成结论 |
 | 重投丢 traceparent | 重试后的 span 各自成新 trace，排障对不上号 | `nack(requeue=True)` 不动 headers |
 
