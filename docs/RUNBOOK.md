@@ -1,0 +1,118 @@
+# Estuary · 值班运维手册（Runbook）
+
+> 适用于 `poc/` 下的代码。命令默认在 **`poc/` 目录**下执行（`PYTHONPATH=src python3 …`）。
+> 所有命令都在本仓库 413 个用例对应的 main 上验证过，可直接复制。
+
+## 0. 一键体检
+
+```bash
+cd poc
+PYTHONPATH=src python3 -m unittest discover -s tests        # 全量单测（当前 413 例）
+PYTHONPATH=src python3 -m orchestra.replay                 # 回归回放，回退直接退出码 1
+PYTHONPATH=src python3 -m orchestra.cli --runs 1 --prometheus   # 端到端 + Prometheus 文本
+PYTHONPATH=src python3 examples/mq_demo.py --tasks 3 --work-s 0.1   # 跨进程 traceparent 验收
+```
+
+## 1. 故障码速查
+
+| 错误码 | 含义 | 首发位置 | 处置 |
+|---|---|---|---|
+| `BUDGET_TOKENS` | 子任务 / run 的 token 预算耗尽 | `budget.py`、`llm.py` | 调大 `BudgetLimits.tokens` 或拆小任务 |
+| `BUDGET_WALL_TIME` | 墙钟预算耗尽 | `budget.py`、`orchestrator.py` | 调大 `seconds`。注意墙钟超时是"立即返回、请求仍在后台跑"，不是真取消 |
+| `BUDGET_TOOL_CALLS` | 工具调用次数超限 | `budget.py` | 调大 `tool_calls` |
+| `BUDGET_EXCEEDED` | 预算异常基类 | `errors.py` | 看具体子类 code |
+| `DAILY_TOKEN_CAP` | 日账本额度不足 / 预占被拒 | `ledger.py` | 看 §2 账本快照；确认是否被过期预占占住 |
+| `QUOTA_INFLIGHT` / `QUOTA_SUBTASKS` / `QUOTA_TENANTS` / `QUOTA_TIMEOUT` / `QUOTA_EXCEEDED` | 并发配额 | `quota.py` | 调大 `QuotaConfig`、降并发，或等待在途任务释放 |
+| `APPROVAL_DENIED` | 审批被拒 / 超时 / 回调异常（一律 fail-closed） | `approval.py`、`orchestrator.py` | 看 §5 审批台与审计 |
+| `TOOL_NOT_ALLOWED` / `TOOL_NOT_FOUND` / `TOOL_FAILED` | 工具白名单拦截 / 未注册 / 执行失败 | `tools.py` | 查 `ToolPolicy` 白名单与工具注册名 |
+| `UPSTREAM_TIMEOUT` | 模型上游超时 | `llm.py` | 查网络、中转与客户端 timeout 设置 |
+| `RELAY_BLOCKED` | 中转返回"反蒸馏拦截"（HTTP 200 但 usage 全 0） | `llm.py` | 该中转/模型不可用；换线路，别重试空烧 |
+| `WORKER_ERROR` | MQ worker 回传 `ok=false` 且未带 error_code | `dispatch.py` | 看 worker 输出里的 `payload.fail_with` 与死信 |
+
+## 2. 账本与预占（DAILY_TOKEN_CAP）
+
+环境变量入口（`ledger_from_env()` 统一读）：
+
+| 变量 | 含义 | 默认 |
+|---|---|---|
+| `ORCHESTRA_DAILY_TOKEN_CAP` | 日 token 上限；不设则账本不启用 | 未设 |
+| `ORCHESTRA_RESERVE_RATIO` | 单次 run 预占比例（0–1） | `0` |
+| `ORCHESTRA_RESERVATION_LEASE_S` | 预占租约秒数，超时未结算会被回收 | `3600` |
+
+```python
+from orchestra import LedgerConfig, TokenLedger
+
+l = TokenLedger("ledger.db", LedgerConfig(daily_tokens=2_000_000, reserve_ratio=0.25))
+print(l.snapshot("default"))        # used / reserved / limit / remaining / available
+print("本次回收过期预占:", l.reclaim_expired())
+```
+
+- 进程被 `kill -9` 后 `reserved` 可能留在账上：等租约到期后，下一次 `reserve()` 会自动回收；
+  也可直接调 `reclaim_expired()`。
+- 旧库打开时会自动 `ALTER TABLE` 补 `reserved` 列，不用手工迁移。
+- 多进程共用同一个 `ledger.db` 时写操作走 `BEGIN IMMEDIATE`，串行化不会双倍击穿。
+
+## 3. 幂等库与 checkpoint 清理
+
+```python
+from orchestra import SqliteCheckpointStore, SqliteResultStore
+
+SqliteResultStore("idem.db", ttl_s=7 * 86400).purge_expired()   # 没设 ttl_s 时返回 0
+SqliteCheckpointStore("state.db").purge_stale(7 * 86400)        # max_age_s 必填且必须 > 0
+```
+
+- 幂等库 TTL 的惰性删除只覆盖"又被查到的 key"；长期不再访问的要用 `purge_expired()` 批量扫。
+- checkpoint 表按 `updated_at` 清理；边界相等（`== cutoff`）保留。
+
+## 4. MQ 死信：查看 / 重放 / 清理
+
+```bash
+# 只做运维动作、不消费（--max 0）
+PYTHONPATH=src python3 -m orchestra.worker --queue q.db --topic scan --spans spans.jsonl --max 0 --redrive-dead
+PYTHONPATH=src python3 -m orchestra.worker --queue q.db --topic scan --spans spans.jsonl --max 0 --purge-dead
+```
+
+```python
+from orchestra import SQLiteQueue
+
+q = SQLiteQueue("q.db")
+print(q.stats("scan"))          # {"ready": n, "inflight": n, "dead": n}
+print(q.dead_letters("scan"))   # 死信（headers 里的 traceparent 原样保留）
+q.close()
+```
+
+- `redrive` 会把死信置回 `ready`、`attempts` 归零、`visible_at=0`，**headers（含 traceparent）不变**，
+  重放后的重试仍挂在同一条链路上。
+- 输出为一行 JSON：`{"action": "redrive-dead", "topic": "scan", "count": n}`。
+
+## 5. 审批台与审计
+
+```bash
+PYTHONPATH=src python3 examples/approval_demo.py --port 8765 --audit approvals.jsonl --auto
+# 浏览器打开 http://127.0.0.1:8765/ ；去掉 --auto 即人工点「批准 / 拒绝」
+```
+
+- 审计文件是 append-only JSONL：`created` / `decided` / `decide_ignored`。
+- HTTP 查看（如启了 `token`，与 `/api/` 一样带 `Authorization: Bearer <token>`）：
+  `GET /api/audit` → `{"events": [...]}`；审计文件损坏时回 500 `audit log corrupted`。
+- 代码读回：`from orchestra import load_audit; load_audit("approvals.jsonl")`（坏行抛 `ValueError` 带行号）。
+- **fail-closed**：审计写失败会抛 `OSError`，工单保持 `pending`——先修磁盘/权限再批。
+
+## 6. 可观测性
+
+| 出口 | 命令 / 接口 |
+|---|---|
+| Prometheus 文本 | `orchestra.cli --runs 1 --prometheus`，或 `to_prometheus(aggregate(runs))` |
+| OTLP 导出 | `orchestra.cli --otel-endpoint http://127.0.0.1:4318 --runs 1` |
+| span 落盘 | `--trace-out spans.jsonl`（JSONL） |
+| 跨进程 traceparent | `examples/mq_demo.py --tasks 3 --work-s 0.1`（同 CI） |
+| 真实模型调用 | `examples/live_scan.py`（`.env` 里的 `OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL`；`RELAY_BLOCKED` 说明中转被反蒸馏拦截） |
+
+## 7. 环境变量速查
+
+| 变量 | 用途 |
+|---|---|
+| `ORCHESTRA_DAILY_TOKEN_CAP` | 日 token 上限（不设 = 不启用账本） |
+| `ORCHESTRA_RESERVE_RATIO` | 单次 run 预占比例 |
+| `ORCHESTRA_RESERVATION_LEASE_S` | 预占租约秒数 |
+| `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL` | 真实模型线路（写 `poc/.env`，已在 `.gitignore`，权限 600） |
