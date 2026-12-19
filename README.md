@@ -26,7 +26,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 单测 | **252 个用例全绿**（Python 3.11 / 3.12 / 3.13 三档矩阵） |
+| 单测 | **257 个用例全绿**（Python 3.11 / 3.12 / 3.13 三档矩阵） |
 | CI | 3.11/3.12/3.13 矩阵跑 unittest + 回归回放（回退即失败）+ golden 回放（离线）+ 跨进程 traceparent 验收；另有 lint（ruff，阻断）、覆盖率（只报告）、安装冒烟 |
 | 真实模型 | 已接入（OpenAI 兼容中转，`gpt-5.6`），真实代码库跑通 |
 | 真实验证 | SimCRUD（43 文件 / 3339 行）、xiaohongshu（463 文件 / 29244 行） |
@@ -53,9 +53,9 @@
 
 **执行与容错**：扇出-汇聚、异常收敛成 `SubtaskResult`（单分支不炸整池）、三级预算（token/墙钟/工具调用）、幂等键（含 role/model/prompt 版本）+ TTL（过期即删、按未命中处理）+ SQLite 主键、仅可重试错误的指数退避 + 服务端 `Retry-After` 优先 + 退避不越过剩余墙钟、run 级断点续跑、并发配额（拒绝不排队）、租户日预算账本。
 
-**协作与安全**：工具白名单、按任务签发凭证（scope/有效期/撤销/跨任务）、高危操作审批闸门（fail-closed + 审计）、不可信工具输出包装、模型输出进 HTML/CSV 的 sink 转义与公式注入中和。
+**协作与安全**：工具白名单、按任务签发凭证（scope/有效期/撤销/跨任务）、高危操作审批闸门（fail-closed + 审计）、不可信工具输出包装（模型侧 tool call 已接，越权调用回填 `TOOL_NOT_ALLOWED` 而非抛穿）、模型输出进 HTML/CSV 的 sink 转义与公式注入中和。
 
-**可观测与评测**：`agent.{role}.{step}` span（每 run 独立 trace，含 retry attempt span 与归并 span，属性带 model）、W3C traceparent 跨进程透传（队列 + 独立 worker 进程 + 重投/死信）、OTLP/HTTP 导出到真实 OTel Collector 并落盘校验、四指标看板（失败率/降级率/冲突率/成本 p50-p95）、15 例离线回归集（含结论冲突、空结果、超长输入、凭证/审批/配额/续跑）+ 3 片真实输出 golden 回放、基线快照与回退阈值。
+**可观测与评测**：`agent.{role}.{step}` span（每 run 独立 trace，含 retry attempt span 与归并 span，属性带 model）、W3C traceparent 跨进程透传（队列 + 独立 worker 进程 + 重投/死信）、OTLP/HTTP 导出到真实 OTel Collector 并落盘校验、四指标看板（失败率/降级率/冲突率/成本 p50-p95）、16 例离线回归集（含结论冲突、空结果、超长输入、工具注入自检、凭证/审批/配额/续跑）+ 3 片真实输出 golden 回放、基线快照与回退阈值。
 
 **归并**：置信度加权多数票（置信度钳制在 `[0,1]`，`NaN` 按 0 处理）、同一分支同一 key 只计一票、key 归一化（全半角/大小写/空白收敛）、平票标记未裁决、同文件 5 行容差聚类（相邻行不同措辞记为"互相印证"而非冲突）。
 
@@ -73,7 +73,7 @@
 
 ```bash
 cd poc
-python3 -m unittest discover -s tests -v          # 252 个用例，零依赖
+python3 -m unittest discover -s tests -v          # 257 个用例，零依赖
 PYTHONPATH=src python3 -m orchestra.cli --runs 2  # 跑两次，第二次全部命中缓存
 PYTHONPATH=src python3 -m orchestra.replay        # 回归回放，回退则退出码 1
 PYTHONPATH=src python3 -m orchestra.live_replay   # 真实输出 golden 回放，不联网
@@ -104,7 +104,7 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 ├── docs/adr/                架构决策记录
 └── poc/
     ├── src/orchestra/       编排层（orchestrator/merger/budget/idempotency/...）
-    ├── tests/               252 个用例
+    ├── tests/               257 个用例
     ├── fixtures/            回归集 + 真实模型 golden 录制
     └── examples/            live_run / live_scan / record_live / mq_demo
 ```
@@ -126,6 +126,8 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 | 重试在 trace 里不可见 | "重试救回了多少"只能靠日志反推 | 失败尝试各发一条 `agent.{role}.attempt` span |
 | 服务端说了等 30 秒，我们等 1 秒 | 按自己的曲线重试，窗口内必然再撞一次限流 | 有 `Retry-After` 就以它为准，不做抖动 |
 | 墙钟只剩 5 秒，单次调用照等 60 秒 | 预算拦得住 token，拦不住时间 | 客户端 timeout 取 `min(默认, 剩余墙钟)`；退避若超出剩余预算直接失败 |
+| 模型拿到工具后一直越权重试 | 拒绝被当成异常抛出，模型看不到"你不能调" | 越权调用回填 `<tool_error code="TOOL_NOT_ALLOWED">` 让模型收手 |
+| 工具调用和 token 记两本账 | 工具次数不受这条链预算约束 | `LLMAgent` 把子任务 Budget 注入 toolbox，两者同账 |
 | 单 agent 基线在规模上不可行 | 12 片累计上下文推到百万 token 级 | `--no-single`，把规模上限本身当成结论 |
 | 重投丢 traceparent | 重试后的 span 各自成新 trace，排障对不上号 | `nack(requeue=True)` 不动 headers |
 

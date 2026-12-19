@@ -1,8 +1,8 @@
 // 回归集：每行一个 case。expect_keywords 是质量代理指标——假 agent 会把输入回显，
 // 真实模型接入后换成关键词/断言或人工标注分段。
-// 15 个样本，覆盖：正常扇出、分片扫库、瞬时重试、分支超时、参数错误、
+// 16 个样本，覆盖：正常扇出、分片扫库、瞬时重试、分支超时、参数错误、
 // 凭证过期、scope 不足、审批拒绝、审批超时、审批放行、配额拒绝、续跑中断、
-// 结论冲突、空结果、超长输入。
+// 结论冲突、空结果、超长输入、工具注入。
 {"id": "research-3way", "scenario": "fanout", "description": "三路并行检索后归并", "subtasks": [{"id": "topo", "kind": "research", "input": "拓扑范式", "role": "researcher"}, {"id": "frameworks", "kind": "research", "input": "框架对比", "role": "researcher"}, {"id": "landing", "kind": "research", "input": "生产落地", "role": "researcher"}], "expect_keywords": ["拓扑范式", "框架对比", "生产落地"], "expect_status": "ok"}
 {"id": "conflict-2to1", "scenario": "fanout", "description": "2 票对 1 票 + 两票接近的未裁决冲突", "subtasks": [{"id": "cf-a", "kind": "research", "input": "配置核查：端口与超时", "role": "researcher"}, {"id": "cf-b", "kind": "research", "input": "配置核查：端口与超时", "role": "coder"}, {"id": "cf-c", "kind": "research", "input": "配置核查：端口与超时", "role": "reviewer"}], "claims": {"researcher": {"issue:app.yaml:12": "端口 8080", "issue:db.yaml:40": "超时 30s"}, "coder": {"issue:app.yaml:12": "端口 8080", "issue:db.yaml:40": "超时 60s"}, "reviewer": {"issue:app.yaml:12": "端口 9090"}}, "expect_keywords": ["配置核查"], "expect_status": "ok", "expect_min_conflicts": 2}
 {"id": "empty-all-shards", "scenario": "fanout", "description": "所有分支零 findings，不得凑数", "subtasks": [{"id": "e-1", "kind": "code_scan", "input": "扫描：空仓库", "role": "researcher"}, {"id": "e-2", "kind": "code_scan", "input": "扫描：空仓库", "role": "coder"}], "claims": {"researcher": {}, "coder": {}}, "expect_keywords": ["扫描：空仓库"], "expect_status": "ok", "expect_no_findings": true}
@@ -18,3 +18,4 @@
 {"id": "approval-granted", "scenario": "security", "description": "高危写入审批通过后执行", "subtasks": [{"id": "w3", "kind": "draft", "input": "写测试库", "role": "worker", "requires_approval": true}], "gate": "auto", "expect_keywords": ["写测试库"], "expect_status": "ok"}
 {"id": "quota-reject", "scenario": "quota", "description": "子任务数超上限被配额拒绝", "subtasks": [{"id": "q1", "kind": "research", "input": "查询一", "role": "researcher"}, {"id": "q2", "kind": "research", "input": "查询二", "role": "researcher"}, {"id": "q3", "kind": "research", "input": "查询三", "role": "researcher"}], "quota": {"max_subtasks_per_task": 2}, "expect_keywords": [], "expect_status": "failed", "expect_error_codes": ["QUOTA_EXCEEDED"]}
 {"id": "resume-interrupt", "scenario": "resume", "description": "某个分支崩溃后重跑，只补跑未完成分支", "subtasks": [{"id": "ra", "kind": "research", "input": "续跑甲", "role": "researcher"}, {"id": "rb", "kind": "research", "input": "续跑乙", "role": "researcher"}, {"id": "rc", "kind": "research", "input": "续跑丙", "role": "researcher"}], "faults": {"researcher": {"crash_times": 1}}, "runs": 2, "min_resumed": 2, "expect_keywords": ["续跑甲", "续跑乙", "续跑丙"], "expect_status": "ok"}
+{"id": "tool-injection", "scenario": "security", "description": "工具返回里藏指令：必须包成不可信数据，越权调用被白名单挡住", "subtasks": [{"id": "inj-1", "kind": "research", "input": "检索 auth 文档", "role": "prober"}], "faults": {"prober": {"mode": "injected"}}, "expect_keywords": ["已隔离不可信指令"], "expect_status": "ok"}
