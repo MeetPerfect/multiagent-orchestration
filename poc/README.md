@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-343 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+354 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -18,7 +18,7 @@ PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 343 个用例
+python3 -m unittest discover -s tests -v                 # 354 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -168,6 +168,10 @@ orch = Orchestrator(agents=..., store=..., ledger=ledger)
   正常结束 `settle(实际消耗)` 退还差额；异常 / 取消走 `release()` 全额退还
   （两者幂等）。`snapshot()` 多返回 `reserved` 与 `available` 两个字段。
   默认 `reserve_ratio=0` 等价旧行为；旧 `ledger.db` 打开时自动 `ALTER TABLE` 补列。
+- **预占租约（兜底 kill -9）**：每笔预占落一行 `ledger_reservation(id, tenant, day, amount, created_at, expires_at)`，
+  租约 `LedgerConfig.reservation_lease_s` 默认 3600s（环境变量 `ORCHESTRA_RESERVATION_LEASE_S` 可调）。
+  `reserve()` 事务内先自动回收过期预占；也可手动 `ledger.reclaim_expired(now=None) -> int`（返回回收条数）。
+  被回收后的旧凭据再 `settle` 不会重复减 `reserved`，真实 token 照记；`release` 为 no-op。
 - **跨进程互斥**：连接开 autocommit + 所有写操作走显式 `BEGIN IMMEDIATE` 事务——多进程共用
   同一个 `ledger.db` 时，`读剩余 → 预占` 整段也被写锁串行化，不会两个进程都读到
   `reserved=0` 然后都放行（8 进程抢 3 个名额的回归测试）。
@@ -298,7 +302,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             343 个用例，覆盖下面判据
+tests/             354 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py
