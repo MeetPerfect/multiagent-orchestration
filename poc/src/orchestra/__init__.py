@@ -48,6 +48,7 @@ from .quality import (
     score,
 )
 from .quota import QuotaConfig, QuotaExceeded, QuotaManager
+from .report import Dashboard, aggregate, render, to_prometheus
 from .retry import RetryPolicy, backoff_schedule, call_with_retry
 from .sinks import UnsafeSinkError, query, run_command, sql_ident
 from .tools import (
@@ -78,6 +79,7 @@ __all__ = [
     "Credential",
     "CredentialBroker",
     "CredentialError",
+    "Dashboard",
     "Decision",
     "DenyAll",
     "FakeAgent",
@@ -118,6 +120,7 @@ __all__ = [
     "ToolSpec",
     "UnsafeSinkError",
     "WebhookApprovalGate",
+    "aggregate",
     "backoff_schedule",
     "call_with_retry",
     "export_label_sheet",
@@ -126,12 +129,14 @@ __all__ = [
     "load_report",
     "merge_results",
     "query",
+    "render",
     "render_report",
     "request_approval",
     "run_command",
     "sample",
     "score",
     "sql_ident",
+    "to_prometheus",
     "traceparent",
 ]
 
