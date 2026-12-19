@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import hmac
 import html
 import json
 import threading
@@ -30,6 +31,19 @@ from typing import Any, Self
 from urllib.parse import urlparse
 
 VALID_STATUSES = ("pending", "approved", "denied")
+
+# 审批单只是几十到几百字节的 JSON 摘要；64KB 足够。不设上限的话一条
+# `Content-Length: 999999999` 就能把进程内存打满。
+MAX_BODY_BYTES = 64 * 1024
+
+
+class _BodyError(Exception):
+    """请求体校验失败：携带要回给客户端的状态码与错误信息。"""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
 
 
 @dataclass
@@ -272,10 +286,24 @@ def make_handler(desk: ApprovalDesk, token: str | None = None):
         def _authorized(self) -> bool:
             if not token:
                 return True
-            return self.headers.get("Authorization", "") == f"Bearer {token}"
+            provided = self.headers.get("Authorization", "")
+            expected = f"Bearer {token}"
+            # 常数时间比较：不因"前缀对上多少位"的耗时差泄漏 token（连带长度也不泄漏）
+            return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
         def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length") or 0)
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None:
+                length = 0
+            else:
+                try:
+                    length = int(raw_len)
+                except ValueError:
+                    raise _BodyError(400, "invalid Content-Length") from None
+                if length < 0:
+                    raise _BodyError(400, "invalid Content-Length")
+                if length > MAX_BODY_BYTES:
+                    raise _BodyError(413, f"payload too large (max {MAX_BODY_BYTES} bytes)")
             raw = self.rfile.read(length) if length else b""
             try:
                 data = json.loads(raw) if raw else {}
@@ -319,6 +347,14 @@ def make_handler(desk: ApprovalDesk, token: str | None = None):
             self._send(404, {"error": "not found"})
 
         def do_POST(self) -> None:
+            try:
+                self._handle_post()
+            except _BodyError as exc:
+                # body 没读完就回包，keep-alive 会让下一个请求读错位 → 直接关连接
+                self.close_connection = True
+                self._send(exc.status, {"error": exc.message})
+
+        def _handle_post(self) -> None:
             path = urlparse(self.path).path
             parts = [p for p in path.split("/") if p]
 
