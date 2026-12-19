@@ -66,6 +66,7 @@
 3. [生产落地 Checklist](./多智能体编排生产落地-checklist.md) —— 通信/状态/可靠性/成本/可观测/安全
 4. [任务进度清单](./任务进度清单.md) —— 7 个阶段的完成度与下一步
 5. [docs/adr/](./docs/adr/) —— 架构决策记录（0001 暂不引入 LangGraph / Temporal 及 2026-12-19 复核；0002 预算预占与账本事务边界）
+6. [docs/RUNBOOK.md](./docs/RUNBOOK.md) —— 值班运维手册：故障码速查、账本/预占回收、checkpoint 清理、MQ 死信重放、审批审计、可观测出口
 
 **为什么前三份方法论文档留在根目录、不进 `docs/`**：它们不是这个仓库的实现文档，而是"要不要做多智能体、用哪个框架"这个决策的输入材料——写代码之前先有这三份，ADR-0001 的结论就是从它们里推出来的。放在根目录是为了让人 clone 下来第一眼就能读到"为什么这么选"，而 `docs/` 只放**随实现演进、会过期**的东西（ADR、后续的设计说明）。一句话：根目录放常年不变的结论，`docs/` 放跟着代码一起改的记录。
 
@@ -102,6 +103,7 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
 ```
 ├── 三份方法论文档 + 任务进度清单
 ├── docs/adr/                架构决策记录
+├── docs/RUNBOOK.md          值班运维手册（故障码 / 清理 / 死信重放 / 审计 / 可观测）
 └── poc/
     ├── src/orchestra/       编排层（orchestrator/merger/budget/idempotency/...）
     ├── tests/               413 个用例
