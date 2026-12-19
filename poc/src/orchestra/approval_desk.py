@@ -7,12 +7,14 @@
 接口（与 approval_webhook.py 的 poll 契约对应）：
 
     POST /api/approvals                 提交审批单 -> 202 {"ticket_id", "status": "pending"}
+    GET  /api/approvals                 工单列表   -> 200 {"tickets": [...], "total", "limit", "offset"}
+                                        支持 ?status=pending|approved|denied &limit= &offset=（新的在前）
     GET  /api/approvals/<id>            查工单     -> 200 {"ticket_id", "status", "reason", "operator"}
     POST /api/approvals/<id>/decision   人工决定   -> 200 ticket
     GET  /api/audit                     审计事件   -> 200 {"events": [...]}（未配 audit_path 时为空）
     GET  /                              浏览器审批台（pending 列表 + 批准/拒绝按钮）
 
-可选 bearer 校验：传了 token 时，三个 /api/ 端点都要求 `Authorization: Bearer <token>`；
+可选 bearer 校验：传了 token 时，所有 /api/ 端点都要求 `Authorization: Bearer <token>`；
 审批台页面 GET / 不校验（人直接点开）。
 """
 
@@ -28,13 +30,16 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Self
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 VALID_STATUSES = ("pending", "approved", "denied")
 
 # 审批单只是几十到几百字节的 JSON 摘要；64KB 足够。不设上限的话一条
 # `Content-Length: 999999999` 就能把进程内存打满。
 MAX_BODY_BYTES = 64 * 1024
+
+# 列表接口单页上限：调用方传更大的 limit 会被夹到 500，防止一次拉全表
+MAX_LIST_LIMIT = 500
 
 
 class _BodyError(Exception):
@@ -173,6 +178,31 @@ class ApprovalDesk:
     def all(self) -> list[Ticket]:
         with self._lock:
             return list(self._tickets.values())
+
+    def query(
+        self, *, status: str | None = None, limit: int | None = None, offset: int = 0
+    ) -> tuple[list[Ticket], int]:
+        """按状态过滤 + 分页，返回 (当前页工单, 过滤后的总数)。
+
+        排序为新的在前（created_at 降序，同刻用 id 兜底保证稳定）；total 不受 limit/offset 影响。
+        非法 status / 负 limit / 负 offset 抛 ValueError（由 HTTP 层映射成 400）。
+        """
+        if status is not None and status not in VALID_STATUSES:
+            raise ValueError(f"invalid status (allowed: {', '.join(VALID_STATUSES)})")
+        if limit is not None and limit < 0:
+            raise ValueError("limit must be >= 0")
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
+        with self._lock:
+            items = list(self._tickets.values())
+        if status is not None:
+            items = [t for t in items if t.status == status]
+        items.sort(key=lambda t: (t.created_at, t.id), reverse=True)
+        total = len(items)
+        items = items[offset:]
+        if limit is not None:
+            items = items[:limit]
+        return items, total
 
     def audit_events(self) -> list[dict[str, Any]]:
         """读回审计事件（持锁，避免读到正在追加的半行）；没配 audit_path 返回 []。"""
@@ -330,6 +360,38 @@ def make_handler(desk: ApprovalDesk, token: str | None = None):
                     self._send(500, {"error": "audit log corrupted", "detail": str(exc)[:200]})
                     return
                 self._send(200, {"events": events})
+                return
+
+            # /api/approvals?status=&limit=&offset=
+            if parts == ["api", "approvals"]:
+                if not self._authorized():
+                    self._send(401, {"error": "unauthorized"})
+                    return
+                qs = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+                status = qs.get("status", [""])[-1] or None
+                limit, offset = None, 0
+                try:
+                    if "limit" in qs and qs["limit"][-1] != "":
+                        limit = min(int(qs["limit"][-1]), MAX_LIST_LIMIT)
+                    if "offset" in qs and qs["offset"][-1] != "":
+                        offset = int(qs["offset"][-1])
+                except ValueError:
+                    self._send(400, {"error": "limit/offset 必须是整数"})
+                    return
+                try:
+                    tickets, total = desk.query(status=status, limit=limit, offset=offset)
+                except ValueError as exc:
+                    self._send(400, {"error": str(exc)})
+                    return
+                self._send(
+                    200,
+                    {
+                        "tickets": [t.to_dict() for t in tickets],
+                        "total": total,
+                        "limit": limit,
+                        "offset": offset,
+                    },
+                )
                 return
 
             # /api/approvals/<id>
