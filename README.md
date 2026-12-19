@@ -27,7 +27,7 @@
 | 项 | 状态 |
 |---|---|
 | 单测 | **405 个用例全绿**（Python 3.11 / 3.12 / 3.13 三档矩阵） |
-| CI | 3.11/3.12/3.13 矩阵跑 unittest + 回归回放（回退即失败）+ golden 回放（离线）+ 跨进程 traceparent 验收；另有 lint（ruff，阻断）、覆盖率（只报告）、安装冒烟（含审批台 demo 与质量抽检导出） |
+| CI | 3.11/3.12/3.13 矩阵跑 unittest + 回归回放（回退即失败）+ golden 回放（离线）+ 跨进程 traceparent 验收；另有 lint（ruff，阻断）、覆盖率（只报告）、安装冒烟（含审批台 demo、质量抽检导出、Prometheus 指标断言）；同 ref 并发跑自动取消旧跑、每 job 设超时 |
 | 真实模型 | 已接入（OpenAI 兼容中转，`gpt-5.6`），真实代码库跑通 |
 | 真实验证 | SimCRUD（43 文件 / 3339 行）、xiaohongshu（463 文件 / 29244 行） |
 | 进度 | 见 [任务进度清单](./任务进度清单.md) |
@@ -151,3 +151,5 @@ PYTHONPATH=src python3 -m orchestra.render_html --in reports/live-scan.json --ou
   ```
   用别的版本跑 `ruff check` 会直接报版本不符并要求换版本，而不是给你一套和 CI 不同的结论。升级 ruff 是一次独立改动：同时改 `required-version`、`dev` extra、CI 的 `pip install ruff==<版本>`，并在 PR 里贴出这次升级新增/消失的告警。
 - GitHub Actions 一律固定到 commit SHA 并在行尾注释对应版本（如 `actions/checkout@<sha> # v4`），不直接引用可被上游移动的 tag；升级时改 SHA 与注释，并在 PR 里说明新旧版本。
+- `concurrency: ci-${{ github.ref }}` + `cancel-in-progress: true`：同一 ref 新推一次就取消旧跑，避免排队烧 runner；每个 job 设 `timeout-minutes`，卡死不会占满 6 小时上限。
+- smoke job 额外断言 `orchestra-demo --prometheus` 的输出含 `orchestra_runs_total 1` 与 `# TYPE orchestra_tokens_total counter`，保证指标出口在安装态可用。
