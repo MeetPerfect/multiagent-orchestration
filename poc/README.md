@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-325 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+330 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -17,7 +17,7 @@ PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 325 个用例
+python3 -m unittest discover -s tests -v                 # 330 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -95,6 +95,9 @@ run = await orch.run(task_id, subtasks)   # 崩溃后同 task_id 再跑一次即
 - checkpoint 按 **task_id** 记录编排进度，进程崩了接着跑，不依赖缓存
 
 续跑分支标记 `resumed=True`，**不计入总 token**（没有真实消耗）；失败分支不写进已完成集合，所以下次仍会重跑。
+
+幂等库设了 TTL 时，`get` 命中过期条目会顺手删掉；但过期后再也不会被查的 key 会一直留在表里。
+定期调 `store.purge_expired()` 批量清（返回删除条数，`now` 参数可注入时钟；没设 TTL 时返回 0）。
 
 ## 高危操作审批
 
@@ -290,7 +293,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             325 个用例，覆盖下面判据
+tests/             330 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py

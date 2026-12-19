@@ -90,6 +90,53 @@ class TestResultStoreTTL(unittest.TestCase):
         store = NullResultStore(ttl_s=60)
         self.assertEqual(store.expired, 0)
         self.assertIsNone(store.get("whatever"))
+        self.assertEqual(store.purge_expired(), 0)
+
+
+class TestPurgeExpired(unittest.TestCase):
+    def test_purge_removes_only_expired_rows(self):
+        store = SqliteResultStore(ttl_s=60)
+        key_a = sub().idempotency_key("t")
+        key_b = sub(role="verifier").idempotency_key("t")
+        store.put(key_a, result("旧"))
+        store.put(key_b, result("新"))
+        store._conn.execute("UPDATE subtask_result SET created_at = 0 WHERE key = ?", (key_a,))
+        store._conn.commit()
+        removed = store.purge_expired()
+        self.assertEqual(removed, 1)
+        self.assertEqual(store.count(), 1)
+        self.assertEqual(store.expired, 1)
+        self.assertIsNotNone(store.get(key_b))
+        self.assertIsNone(store.get(key_a))
+
+    def test_purge_is_noop_when_nothing_expired(self):
+        store = SqliteResultStore(ttl_s=60)
+        store.put(sub().idempotency_key("t"), result())
+        self.assertEqual(store.purge_expired(), 0)
+        self.assertEqual(store.count(), 1)
+
+    def test_purge_without_ttl_returns_zero(self):
+        store = SqliteResultStore()
+        key = sub().idempotency_key("t")
+        store.put(key, result())
+        store._conn.execute("UPDATE subtask_result SET created_at = 0 WHERE key = ?", (key,))
+        store._conn.commit()
+        self.assertEqual(store.purge_expired(), 0)
+        self.assertEqual(store.count(), 1)
+
+    def test_purge_respects_now_argument(self):
+        store = SqliteResultStore(ttl_s=10)
+        store.put(sub().idempotency_key("t"), result())
+        self.assertEqual(store.purge_expired(now=time.time() + 5), 0)
+        self.assertEqual(store.purge_expired(now=time.time() + 11), 1)
+        self.assertEqual(store.count(), 0)
+
+    def test_second_purge_does_not_double_count(self):
+        store = SqliteResultStore(ttl_s=10)
+        store.put(sub().idempotency_key("t"), result())
+        self.assertEqual(store.purge_expired(now=time.time() + 11), 1)
+        self.assertEqual(store.purge_expired(now=time.time() + 11), 0)
+        self.assertEqual(store.expired, 1)
 
 
 if __name__ == "__main__":
