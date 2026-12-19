@@ -15,6 +15,8 @@ from .approval import (
     RecordingGate,
     request_approval,
 )
+from .approval_desk import ApprovalDesk, ApprovalDeskServer
+from .approval_webhook import WebhookApprovalGate
 from .budget import Budget, BudgetLimits
 from .checkpoint import NullCheckpointStore, RunState, SqliteCheckpointStore
 from .credentials import Credential, CredentialBroker, CredentialError
@@ -26,6 +28,7 @@ from .errors import (
     SubtaskFailed,
 )
 from .idempotency import NullResultStore, SqliteResultStore
+from .ledger import LedgerConfig, Reservation, TokenLedger, ledger_from_env
 from .merger import Conflict, MergedReport, merge_results
 from .models import (
     Status,
@@ -35,8 +38,18 @@ from .models import (
     TaskRun,
 )
 from .orchestrator import Orchestrator, OrchestratorConfig
+from .quality import (
+    Finding,
+    export_label_sheet,
+    load_recordings,
+    load_report,
+    render_report,
+    sample,
+    score,
+)
 from .quota import QuotaConfig, QuotaExceeded, QuotaManager
 from .retry import RetryPolicy, backoff_schedule, call_with_retry
+from .sinks import UnsafeSinkError, query, run_command, sql_ident
 from .tools import (
     FunctionTool,
     Tool,
@@ -53,6 +66,8 @@ __all__ = [
     "Agent",
     "AgentOutput",
     "ApprovalDenied",
+    "ApprovalDesk",
+    "ApprovalDeskServer",
     "ApprovalGate",
     "ApprovalRequest",
     "AutoApprove",
@@ -67,7 +82,9 @@ __all__ = [
     "DenyAll",
     "FakeAgent",
     "FatalError",
+    "Finding",
     "FunctionTool",
+    "LedgerConfig",
     "MergedReport",
     "NullCheckpointStore",
     "NullResultStore",
@@ -78,6 +95,7 @@ __all__ = [
     "QuotaExceeded",
     "QuotaManager",
     "RecordingGate",
+    "Reservation",
     "RetryPolicy",
     "RetryableError",
     "RunState",
@@ -90,6 +108,7 @@ __all__ = [
     "SubtaskKind",
     "SubtaskResult",
     "TaskRun",
+    "TokenLedger",
     "Tool",
     "ToolBox",
     "ToolNotAllowed",
@@ -97,10 +116,22 @@ __all__ = [
     "ToolPolicy",
     "ToolResult",
     "ToolSpec",
+    "UnsafeSinkError",
+    "WebhookApprovalGate",
     "backoff_schedule",
     "call_with_retry",
+    "export_label_sheet",
+    "ledger_from_env",
+    "load_recordings",
+    "load_report",
     "merge_results",
+    "query",
+    "render_report",
     "request_approval",
+    "run_command",
+    "sample",
+    "score",
+    "sql_ident",
     "traceparent",
 ]
 
