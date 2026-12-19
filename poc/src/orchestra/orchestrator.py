@@ -170,6 +170,8 @@ class Orchestrator:
                     lambda: self._invoke(subtask, budget),
                     self.config.retry,
                     on_attempt=lambda n, exc: self._emit_attempt(task_id, subtask, n, exc),
+                    # 等到头也没预算了就别等：把墙钟留给别的分支比自己空转有价值
+                    remaining_s=budget.remaining_seconds,
                 )
             except TimeoutError:
                 return self._fail(
@@ -266,6 +268,7 @@ class Orchestrator:
                 "attempt": attempt,
                 "error_code": code,
                 "retryable": retryable,
+                "retry_after_s": getattr(exc, "retry_after_s", None),
                 "model": self.config.model_id,
             }
         )

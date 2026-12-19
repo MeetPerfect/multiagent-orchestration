@@ -31,10 +31,14 @@ async def call_with_retry(
     *,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     on_attempt: Callable[[int, Exception], None] | None = None,
+    remaining_s: Callable[[], float] | None = None,
 ) -> tuple[T, int]:
     """返回 (结果, 实际尝试次数)。
 
     非 OrchestrationError 的异常按不可重试处理，避免把编程错误当网络抖动重试。
+
+    remaining_s 给的是"这条链还剩多少墙钟"：如果按退避/Retry-After 要等的时间
+    已经超过剩余预算，就别等了——等完也必然超时，早失败还能把时间让给别的分支。
     """
     policy = policy or RetryPolicy()
     delay = policy.initial_s
@@ -49,9 +53,18 @@ async def call_with_retry(
                 on_attempt(attempt, exc)
             if not exc.retryable or attempt >= policy.max_attempts:
                 raise
-            wait = delay
-            if policy.jitter:
-                wait = delay * (0.5 + random.random() * 0.5)
+            server_wait = getattr(exc, "retry_after_s", None)
+            if server_wait is not None:
+                # 服务端给了明确等待时长就以它为准，不做抖动也不用我方曲线覆盖，
+                # 但仍受上面的 max_attempts 约束
+                wait = max(0.0, float(server_wait))
+            else:
+                wait = delay
+                if policy.jitter:
+                    wait = delay * (0.5 + random.random() * 0.5)
+            if remaining_s is not None and wait >= remaining_s():
+                # 等到头也没有预算了：直接失败，别把墙钟耗在一次注定超时的等待上
+                raise
             await sleep(wait)
             delay = min(delay * policy.factor, policy.cap_s)
 

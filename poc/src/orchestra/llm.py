@@ -22,16 +22,35 @@ from .budget import Budget
 from .errors import BudgetExceeded, FatalError, RetryableError
 from .models import Subtask
 
-Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
+# (status, body) 或 (status, body, retry_after_header)：三元组用于把
+# Retry-After 一起带回来，两元组照旧支持（不强制所有替身都改签名）
+Transport = Callable[..., tuple[int, bytes] | tuple[int, bytes, str | None]]
 
 
-def _urllib_transport(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
+def _urllib_transport(
+    url: str, headers: dict[str, str], body: bytes, timeout: float
+) -> tuple[int, bytes, str | None]:
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read()
+            return resp.status, resp.read(), resp.headers.get("Retry-After")
     except urllib.error.HTTPError as exc:  # 4xx/5xx 也要把 body 带回来做诊断
-        return exc.code, exc.read()
+        return exc.code, exc.read(), exc.headers.get("Retry-After") if exc.headers else None
+    except TimeoutError as exc:
+        raise RetryableError(
+            f"上游响应超时（{timeout:.1f}s）", code="UPSTREAM_TIMEOUT"
+        ) from exc
+
+
+def parse_retry_after(raw: str | None) -> float | None:
+    """只认秒数形式；HTTP-date 形式不解析（时钟偏差会让等待变成瞎猜）。"""
+    if not raw:
+        return None
+    try:
+        seconds = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds >= 0 else None
 
 
 class OpenAICompatClient:
@@ -72,7 +91,14 @@ class OpenAICompatClient:
         temperature: float = 0.2,
         response_format: str | None = "json_object",
         max_tokens: int | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
+        """timeout 是"这条链还愿意等多久"，与客户端默认值取较小值。
+
+        固定 60s 的话，即使整条链只剩 5s 预算也会照等——预算拦得住 token，
+        拦不住时间。注意底层是线程池里的阻塞 socket：超时能及时返回，
+        但已发出的请求本身无法取消（见 poc/README 的已知限制）。
+        """
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -92,14 +118,24 @@ class OpenAICompatClient:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         url = f"{self.base_url}/chat/completions"
 
-        status, raw = await asyncio.to_thread(
-            self._transport, url, headers, body, self.timeout
-        )
+        effective = min(self.timeout, timeout) if timeout is not None else self.timeout
+        effective = max(0.05, effective)
+        resp = await asyncio.to_thread(self._transport, url, headers, body, effective)
+        if len(resp) >= 3:
+            status, raw, retry_after_raw = resp[0], resp[1], resp[2]
+        else:
+            status, raw, retry_after_raw = resp[0], resp[1], None
+        raw = bytes(raw)
 
         if status >= 400:
             message = _extract_error(raw)
+            retry_after = parse_retry_after(retry_after_raw)
             if status in self.RETRYABLE_STATUS:
-                raise RetryableError(f"HTTP {status}: {message}", code=f"HTTP_{status}")
+                raise RetryableError(
+                    f"HTTP {status}: {message}",
+                    code=f"HTTP_{status}",
+                    retry_after_s=retry_after,
+                )
             raise FatalError(f"HTTP {status}: {message}", code=f"HTTP_{status}")
 
         try:
@@ -168,8 +204,13 @@ class LLMAgent:
                 code="BUDGET_TOKENS",
             )
         max_tokens = min(self.max_output_tokens, remaining)
+        # 把剩余墙钟传下去：client 侧取 min(默认 timeout, 剩余)，不让单次调用
+        # 吃掉整条链的时间预算
         data = await self.client.complete(
-            messages, temperature=self.temperature, max_tokens=max_tokens
+            messages,
+            temperature=self.temperature,
+            max_tokens=max_tokens,
+            timeout=budget.remaining_seconds(),
         )
         text, tokens = self._parse_choice(data)
         budget.consume_tokens(tokens)
