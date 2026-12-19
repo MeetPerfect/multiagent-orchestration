@@ -61,6 +61,7 @@ class CheckpointStore(Protocol):
     def get(self, task_id: str) -> RunState | None: ...
     def put(self, state: RunState) -> None: ...
     def clear(self, task_id: str) -> None: ...
+    def purge_stale(self, max_age_s: float, now: float | None = None) -> int: ...
     def close(self) -> None: ...
 
 
@@ -88,6 +89,19 @@ class SqliteCheckpointStore:
         self._conn.execute("DELETE FROM run_state WHERE task_id = ?", (task_id,))
         self._conn.commit()
 
+    def purge_stale(self, max_age_s: float, now: float | None = None) -> int:
+        """删除最后更新早于 ``now - max_age_s`` 的 checkpoint，返回删除条数。
+
+        服务"只保留最近 N 天续跑状态"：已结束的 run 不会再来续跑，但行会一直留在表里。
+        边界严格小于（``updated_at == cutoff`` 保留）；``max_age_s <= 0`` 抛 ValueError。
+        """
+        if max_age_s <= 0:
+            raise ValueError("max_age_s 必须为正数")
+        cutoff = (time.time() if now is None else now) - max_age_s
+        cur = self._conn.execute("DELETE FROM run_state WHERE updated_at < ?", (cutoff,))
+        self._conn.commit()
+        return max(0, cur.rowcount or 0)
+
     def close(self) -> None:
         self._conn.close()
 
@@ -101,6 +115,11 @@ class NullCheckpointStore:
 
     def clear(self, task_id: str) -> None:
         return None
+
+    def purge_stale(self, max_age_s: float, now: float | None = None) -> int:
+        if max_age_s <= 0:
+            raise ValueError("max_age_s 必须为正数")
+        return 0
 
     def close(self) -> None:
         return None
