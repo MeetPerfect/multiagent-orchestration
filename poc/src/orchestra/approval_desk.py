@@ -134,6 +134,15 @@ async function decide(id, approved) {{
 </html>"""
 
 
+def _attr(value: str) -> str:
+    """把 JS 字面量安全放进双引号 HTML 属性：``"`` → ``&quot;``，解析回来仍是合法 JS 字符串。
+
+    原先把 ``json.dumps(t.id)`` 直接嵌进 ``onclick="decide(...)"`` 里——JSON 自带双引号
+    会把属性提前截断（``onclick="decide("``），按钮点了没反应。
+    """
+    return html.escape(value, quote=True)
+
+
 def _render_page(desk: ApprovalDesk) -> bytes:
     tickets = desk.all()
     pend = [t for t in tickets if t.status == "pending"]
@@ -149,8 +158,8 @@ def _render_page(desk: ApprovalDesk) -> bytes:
                 f'<div class="tid">#{html.escape(t.id)} · task={html.escape(str(r.get("task_id", "")))}'
                 f' · subtask={html.escape(str(r.get("subtask_id", "")))}</div>'
                 f'<div class="title">{title}</div>'
-                f'<button class="ok" onclick="decide({json.dumps(t.id)}, true)">批准</button> '
-                f'<button onclick="decide({json.dumps(t.id)}, false)">拒绝</button>'
+                f'<button class="ok" onclick="decide({_attr(json.dumps(t.id))}, true)">批准</button> '
+                f'<button onclick="decide({_attr(json.dumps(t.id))}, false)">拒绝</button>'
                 "</div>"
             )
         body = "\n".join(rows)
@@ -175,6 +184,16 @@ def make_handler(desk: ApprovalDesk, token: str | None = None):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if ctype.startswith("text/html"):
+                # 页面内联了 <script>/<style>：只放行内联，禁止把审批台嵌进第三方 iframe
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                    "connect-src 'self'; frame-ancestors 'none'",
+                )
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
 

@@ -12,15 +12,17 @@ import sys
 import threading
 import time
 import unittest
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Self
+from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from orchestra.agents import FakeAgent
 from orchestra.approval import ApprovalRequest, RecordingGate, request_approval
-from orchestra.approval_desk import ApprovalDesk, ApprovalDeskServer
+from orchestra.approval_desk import ApprovalDesk, ApprovalDeskServer, Ticket
 from orchestra.approval_webhook import WebhookApprovalGate
 from orchestra.budget import BudgetLimits
 from orchestra.idempotency import NullResultStore
@@ -269,6 +271,85 @@ class TestEndToEndThroughOrchestrator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.status, Status.FAILED)
         self.assertEqual(run.results[0].error_code, "APPROVAL_DENIED")
         self.assertEqual(CountingAgent.calls, 0)
+
+
+class _ButtonParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.onclicks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "button":
+            for k, v in attrs:
+                if k == "onclick" and v:
+                    self.onclicks.append(v)
+
+
+class TestDeskPage(unittest.TestCase):
+    def setUp(self):
+        self.desk = ApprovalDesk()
+        self.server = ApprovalDeskServer(self.desk)
+        self.server.start()
+        self.base = self.server.approval_url.rsplit("/api/", 1)[0]
+
+    def tearDown(self):
+        self.server.stop()
+
+    def test_page_sets_security_headers(self):
+        t = self.desk.create({"task_id": "t1", "subtask_id": "s1", "kind": "write", "summary": "改配置"})
+        with urlopen(self.base + "/") as resp:
+            headers = resp.headers
+            body = resp.read().decode("utf-8")
+        self.assertIn("Content-Security-Policy", headers)
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+        self.assertIn(t.id, body)
+
+    def test_json_api_has_nosniff(self):
+        t = self.desk.create({"task_id": "t1", "subtask_id": "s1"})
+        with urlopen(self.server.approval_url + "/" + t.id) as resp:
+            self.assertEqual(resp.headers["X-Content-Type-Options"], "nosniff")
+            self.assertNotIn("Content-Security-Policy", resp.headers)
+
+    def test_button_onclick_is_valid_js_after_html_unescape(self):
+        # 之前 onclick="decide({json.dumps(id)}, true)" 没转义引号，属性被截断、按钮点了没反应
+        self.desk.create({"task_id": "t1", "subtask_id": "s1", "kind": "write", "summary": "改配置"})
+        with urlopen(self.base + "/") as resp:
+            page = resp.read().decode("utf-8")
+        parser = _ButtonParser()
+        parser.feed(page)
+        self.assertEqual(len(parser.onclicks), 2)
+        for onclick in parser.onclicks:
+            self.assertTrue(onclick.startswith("decide("), onclick)
+            self.assertTrue(onclick.endswith((", true)", ", false)")), onclick)
+            # decide("id", true) 里的参数能被 eval 成合法的 JS 字符串字面量
+            suffix = ", true)" if onclick.endswith(", true)") else ", false)"
+            literal = onclick[len("decide(") : -len(suffix)]
+            self.assertEqual(len(json.loads(literal)), 12)
+
+    def test_model_summary_html_is_escaped(self):
+        self.desk.create(
+            {"task_id": "t1", "subtask_id": "s1", "kind": "write", "summary": "<img src=x onerror=alert(1)>"}
+        )
+        with urlopen(self.base + "/") as resp:
+            page = resp.read().decode("utf-8")
+        self.assertNotIn("<img", page)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", page)
+
+    def test_hostile_ticket_id_cannot_break_out_of_attribute(self):
+        bad_id = 'x" onclick="alert(1)'
+        self.desk._tickets[bad_id] = Ticket(id=bad_id, request={"task_id": "t", "subtask_id": "s"})
+        with urlopen(self.base + "/") as resp:
+            page = resp.read().decode("utf-8")
+        parser = _ButtonParser()
+        parser.feed(page)
+        # 攻击串只出现在 onclick 的 JS 字符串字面量里，不会产生新的 onclick 属性
+        self.assertEqual(len(parser.onclicks), 2)
+        for onclick in parser.onclicks:
+            self.assertTrue(onclick.startswith("decide("))
+            self.assertIn("alert(1)", onclick)  # 只是字符串内容，不是可执行语句
 
 
 if __name__ == "__main__":
