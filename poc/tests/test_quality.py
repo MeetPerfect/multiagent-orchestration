@@ -7,9 +7,12 @@
 from __future__ import annotations
 
 import csv
+import io
+import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +22,9 @@ from orchestra.quality import (
     Finding,
     export_label_sheet,
     load_recordings,
+    load_report,
     load_sheet,
+    main,
     parse_label,
     render_report,
     sample,
@@ -163,6 +168,64 @@ class TestScore(unittest.TestCase):
         text = render_report(score(self.rows()))
         self.assertIn("准确率 50%", text)
         self.assertIn("90-100%", text)
+
+
+class TestLoadReport(unittest.TestCase):
+    def _write_report(self, td: str) -> Path:
+        report = {
+            "repo": "/tmp/repo",
+            "shards": 2,
+            "fanout": {
+                "results": [
+                    {
+                        "subtask_id": "shard-1",
+                        "findings": [
+                            {"key": "issue:a.go:1", "value": "问题 A", "confidence": 0.9},
+                            {"key": "", "value": "缺 key 跳过"},
+                            "not-a-dict",
+                        ],
+                    },
+                    {
+                        "subtask_id": "shard-2",
+                        "findings": [{"key": "issue:b.go:2", "value": "问题 B"}],
+                    },
+                    {"subtask_id": "shard-3"},
+                    "garbage",
+                ]
+            },
+        }
+        path = Path(td) / "live-scan.json"
+        path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def test_load_report_extracts_shard_findings(self):
+        with tempfile.TemporaryDirectory() as td:
+            findings = load_report(self._write_report(td))
+        self.assertEqual(len(findings), 2)
+        self.assertEqual([f.finding_id for f in findings], ["shard-1#0", "shard-2#0"])
+        self.assertEqual([f.shard for f in findings], ["shard-1", "shard-2"])
+        self.assertEqual(findings[0].confidence, 0.9)
+        self.assertEqual(findings[1].confidence, 1.0)  # 缺 confidence 默认 1.0
+
+    def test_report_findings_feed_sample_and_export(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = self._write_report(td)
+            out = Path(td) / "sheet.csv"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["--report", str(report), "--n", "1", "--seed", "0", "--export", str(out)])
+            self.assertEqual(rc, 0)
+            rows = load_sheet(out)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("共 2 条 findings，抽 1 条", buf.getvalue())
+        self.assertEqual(rows[0]["label"], "")
+
+    def test_main_with_recordings_still_default(self):
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(buf):
+            rc = main(["--export", str(Path(td) / "s.csv"), "--n", "3"])
+        self.assertEqual(rc, 0)
+        self.assertIn("共 10 条 findings", buf.getvalue())
 
 
 if __name__ == "__main__":
