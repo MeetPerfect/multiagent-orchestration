@@ -11,10 +11,13 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
 
 from .agents import AgentOutput
@@ -42,15 +45,37 @@ def _urllib_transport(
         ) from exc
 
 
-def parse_retry_after(raw: str | None) -> float | None:
-    """只认秒数形式；HTTP-date 形式不解析（时钟偏差会让等待变成瞎猜）。"""
+# Retry-After 的上限：个别网关会把 HTTP-date 写成很远的未来（或时钟跑偏），
+# 不能因此让一次重试睡上一天——超过一小时的等待夹到一小时。
+MAX_RETRY_AFTER_S = 3600.0
+
+
+def parse_retry_after(raw: str | None, *, now: float | None = None) -> float | None:
+    """解析 Retry-After：秒数形式直接返回；HTTP-date 形式按当前时间换算成剩余秒数。
+
+    - 过去的时间 → 0.0（立即可重试），未来超过 MAX_RETRY_AFTER_S → 夹到上限
+    - 无法解析 / 负数 / NaN / 非有限值 → None（调用方退回指数退避）
+    - ``now`` 可注入（测试用），默认 ``time.time()``；带时区的日期按其时区，裸日期按 UTC
+    """
     if not raw:
         return None
+    text = str(raw).strip()
     try:
-        seconds = float(str(raw).strip())
+        seconds = float(text)
     except (TypeError, ValueError):
+        pass
+    else:
+        return seconds if math.isfinite(seconds) and seconds >= 0 else None
+    try:
+        dt = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
         return None
-    return seconds if seconds >= 0 else None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    base = time.time() if now is None else now
+    return min(max(dt.timestamp() - base, 0.0), MAX_RETRY_AFTER_S)
 
 
 class OpenAICompatClient:
