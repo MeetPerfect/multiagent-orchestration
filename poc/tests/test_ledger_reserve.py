@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -181,6 +182,17 @@ class TestOrchestratorReservation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ledger.reserved("a"), 0)
         self.assertEqual(ledger.used("a"), 0)
 
+    async def test_rejected_reserve_rolls_back_cleanly(self):
+        # 一次被拒（事务回滚）后连接必须还能继续用，且预占数不变
+        ledger = TokenLedger(":memory:", LedgerConfig(daily_tokens=1000, reserve_ratio=0.95))
+        orch = self.make_orch(ledger)
+        run = await orch.run("t1", self.sub(), tenant="a")
+        self.assertEqual(run.status, Status.OK)
+        with self.assertRaises(QuotaExceeded):
+            await orch.run("t2", self.sub(), tenant="a")
+        self.assertEqual(ledger.reserved("a"), 0)
+        self.assertEqual(ledger.used("a"), 100)
+
     async def test_cancelled_run_releases_reservation(self):
         ledger = TokenLedger(":memory:", LedgerConfig(daily_tokens=1000, reserve_ratio=0.5))
         orch = self.make_orch(ledger, agent=FakeAgent(tokens=100, latency_s=5.0))
@@ -192,6 +204,60 @@ class TestOrchestratorReservation(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertEqual(ledger.reserved("a"), 0)
         self.assertEqual(ledger.used("a"), 0)
+
+
+class TestCrossProcess(unittest.TestCase):
+    def test_eight_processes_race_for_three_slots(self):
+        """8 个进程共用同一个 ledger.db、各预占 300，日上限 1000 → 只能有 3 个成功。
+
+        没有 BEGIN IMMEDIATE 时，多个进程可能都读到 pre-reserve 的 reserved=0，
+        全部放行（reserved 记成 2400）。这里是跨进程互斥的回归测试。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            path = str(Path(td) / "ledger.db")
+            src = str(Path(__file__).resolve().parents[1] / "src")
+            code = f"""
+import sys
+sys.path.insert(0, {src!r})
+from orchestra.ledger import LedgerConfig, TokenLedger
+from orchestra.quota import QuotaExceeded
+
+ledger = TokenLedger({path!r}, LedgerConfig(daily_tokens=1000, reserve_ratio=0.3))
+try:
+    ledger.reserve("a", 300)
+except QuotaExceeded as exc:
+    print("DENIED", exc.code)
+else:
+    print("OK")
+"""
+            procs = [
+                subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+                for _ in range(8)
+            ]
+            outs = [p.communicate(timeout=60)[0].strip() for p in procs]
+            self.assertEqual(outs.count("OK"), 3, outs)
+            self.assertEqual(outs.count("DENIED DAILY_TOKEN_CAP"), 5, outs)
+
+            ledger = TokenLedger(path, LedgerConfig(daily_tokens=1000, reserve_ratio=0.3))
+            self.assertEqual(ledger.reserved("a"), 900)
+            self.assertEqual(ledger.used("a"), 0)
+            ledger.close()
+
+    def test_shared_file_reader_sees_settled_numbers(self):
+        """两个 TokenLedger 实例（各自连接）共用同一文件，一边 settle 另一边能读到。"""
+        with tempfile.TemporaryDirectory() as td:
+            path = str(Path(td) / "ledger.db")
+            cfg = LedgerConfig(daily_tokens=1000, reserve_ratio=0.5)
+            writer = TokenLedger(path, cfg)
+            reader = TokenLedger(path, cfg)
+            r = writer.reserve("a", 500)
+            self.assertEqual(reader.reserved("a"), 500)
+            self.assertEqual(reader.snapshot("a")["available"], 500)
+            r.settle(80)
+            self.assertEqual(reader.used("a"), 80)
+            self.assertEqual(reader.reserved("a"), 0)
+            writer.close()
+            reader.close()
 
 
 if __name__ == "__main__":
