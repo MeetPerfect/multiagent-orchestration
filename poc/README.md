@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-445 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+454 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -19,7 +19,7 @@ PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 445 个用例
+python3 -m unittest discover -s tests -v                 # 454 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -321,7 +321,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             445 个用例，覆盖下面判据
+tests/             454 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py
@@ -380,8 +380,10 @@ Collector 里的 id 与本地采集器完全一致，才能做"导出内容 == �
   仍会在后台线程里跑到结束。也就是说 token 预算触顶时 `BUDGET_TOKENS` 是立刻生效的，
   墙钟预算则是"立刻返回、请求仍在跑"——不要把 `BUDGET_WALL_TIME` 理解成"上游真的停了"。
   要真正取消得换成可取消的异步客户端（httpx / aiohttp），PoC 阶段不值得为它引依赖。
-- **`Retry-After` 只认秒数**：HTTP-date 形式不解析——那需要按本机时钟算差值，
-  时钟偏差会让等待变成瞎猜，宁可退回自己的指数退避。
+- **`Retry-After` 的 HTTP-date 按本机时钟换算**：秒数原样使用；HTTP-date 形式（RFC 1123 / RFC 850 / asctime）
+  按当前时间算剩余秒数——过去的时间当 0 立即重试，未来超过 `MAX_RETRY_AFTER_S = 3600` 夹到 1 小时
+  （防个别网关写出很远的日期或时钟跑偏），NaN/负数/无法解析一律回 `None` 退回指数退避。
+  本机时钟偏差会让换算结果偏大或偏小，偏移量由调用方按环境自行评估。
 
 ## 未做（下一步）
 

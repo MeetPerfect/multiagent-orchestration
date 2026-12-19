@@ -125,9 +125,13 @@ class TestRetryAfterParsing(unittest.TestCase):
         self.assertEqual(parse_retry_after("30"), 30.0)
         self.assertEqual(parse_retry_after(" 2.5 "), 2.5)
 
-    def test_http_date_not_guessed(self):
-        # HTTP-date 需要按本机时钟算差值，时钟偏差会让等待变成瞎猜，宁可退回自己的退避
-        self.assertIsNone(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"))
+    def test_http_date_converted_with_now(self):
+        # HTTP-date 按注入的 now 换算剩余秒数；过去的时间视为立即可重试
+        now = 1760844430.0  # 2025-10-19T03:27:10Z
+        self.assertAlmostEqual(
+            parse_retry_after("Sun, 19 Oct 2025 03:27:40 GMT", now=now), 30.0, delta=0.01
+        )
+        self.assertEqual(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT", now=now), 0.0)
 
     def test_garbage_and_negative(self):
         self.assertIsNone(parse_retry_after("abc"))
