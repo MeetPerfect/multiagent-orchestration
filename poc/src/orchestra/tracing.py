@@ -72,6 +72,20 @@ class SpanCollector:
         self._root_start_ns = time.time_ns()
         self._root_emitted = False
 
+    def begin_trace(self, parent: TraceContext | None = None) -> str:
+        """开一条新 trace，并返回其 trace_id。
+
+        一个进程里跑多次 run 时必须各开一条：复用同一个 trace_id 的话，
+        Collector 侧看到的是"一个几小时长、内部互相穿插的 trace"，
+        既没法按 run 下钻，也没法按单次运行算延迟。
+        """
+        self.trace_id = parent.trace_id if parent else _trace_id()
+        self.root_span_id = _span_id()
+        self.parent_span_id = parent.span_id if parent else None
+        self._root_start_ns = time.time_ns()
+        self._root_emitted = False
+        return self.trace_id
+
     def root_span(self, name: str = "orchestrator.fanout", attributes: dict[str, Any] | None = None) -> Span | None:
         """收尾时补发根 span。
 

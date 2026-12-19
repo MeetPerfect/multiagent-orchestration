@@ -23,27 +23,43 @@ CREATE TABLE IF NOT EXISTS subtask_result (
 
 
 class ResultStore(Protocol):
-    def get(self, key: str) -> SubtaskResult | None: ...
+    def get(self, key: str) -> SubtaskResult | None: ...  # noqa: E704
     def put(self, key: str, result: SubtaskResult) -> None: ...
     def close(self) -> None: ...
 
 
 class SqliteResultStore:
-    """主键即幂等键，天然去重；重复写入用 INSERT OR REPLACE 幂等覆盖。"""
+    """主键即幂等键，天然去重；重复写入用 INSERT OR REPLACE 幂等覆盖。
 
-    def __init__(self, path: str | Path = ":memory:") -> None:
+    TTL 是必要的：没有它，一条已修复缺陷的旧结论会被永远返回，而且无声——
+    比"缓存穿透"难发现得多。过期即删、按未命中处理（下次重算并覆盖），
+    不返回 stale 结果，因为 stale 结论比多花一次调用更危险。
+    """
+
+    def __init__(self, path: str | Path = ":memory:", ttl_s: float | None = None) -> None:
+        if ttl_s is not None and ttl_s <= 0:
+            raise ValueError("ttl_s 必须为正数或 None")
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+        self.ttl_s = ttl_s
+        self.expired = 0
 
     def get(self, key: str) -> SubtaskResult | None:
         row = self._conn.execute(
-            "SELECT payload FROM subtask_result WHERE key = ?", (key,)
+            "SELECT payload, created_at FROM subtask_result WHERE key = ?", (key,)
         ).fetchone()
         if row is None:
             return None
-        result = SubtaskResult.from_dict(json.loads(row[0]))
+        payload, created_at = row
+        if self.ttl_s is not None and time.time() - created_at > self.ttl_s:
+            # 过期即删：留着只会在下次写入前被反复判过期，白扫一遍
+            self._conn.execute("DELETE FROM subtask_result WHERE key = ?", (key,))
+            self._conn.commit()
+            self.expired += 1
+            return None
+        result = SubtaskResult.from_dict(json.loads(payload))
         result.from_cache = True
         return result
 
@@ -64,6 +80,11 @@ class SqliteResultStore:
 
 class NullResultStore:
     """关闭缓存时的空实现，便于对比实验。"""
+
+    expired = 0
+
+    def __init__(self, ttl_s: float | None = None) -> None:
+        self.ttl_s = ttl_s
 
     def get(self, key: str) -> SubtaskResult | None:
         return None

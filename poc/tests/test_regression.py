@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from orchestra.agents import FakeAgent
 from orchestra.baseline import SingleAgentRunner
 from orchestra.budget import BudgetLimits
+from orchestra.merger import merge_results
 from orchestra.models import Status, Subtask, SubtaskKind, SubtaskResult, TaskRun
 from orchestra.regression import (
     Case,
@@ -206,6 +207,75 @@ class TestSingleAgentBaseline(unittest.IsolatedAsyncioTestCase):
         run = await runner.run("t", self.sts(2))
         self.assertEqual(run.status, Status.FAILED)
         self.assertEqual(run.results[0].status, Status.TIMEOUT)
+
+
+class TestConflictAndEmptyAssertions(unittest.TestCase):
+    """冲突/空结果必须能被断言——否则这两类失败只能靠人眼看报告。"""
+
+    def case(self, **kw) -> Case:
+        base = {"id": "c1", "scenario": "fanout", "subtasks": []}
+        base.update(kw)
+        return Case(**base)
+
+    def mk_run(self, findings_per_branch: list[list[dict]]) -> TaskRun:
+        results = [
+            SubtaskResult(subtask_id=f"s{i}", status=Status.OK, findings=f, tokens=10)
+            for i, f in enumerate(findings_per_branch)
+        ]
+        return TaskRun(task_id="t", results=results, status=Status.OK)
+
+    def test_missing_conflict_detected(self):
+        run = self.mk_run([[{"key": "issue:a.py:1", "value": "有竞争", "confidence": 0.9}]])
+        report = merge_results("t", run.results)
+        m = score_case(self.case(expect_min_conflicts=1), run, report)
+        self.assertFalse(m.ok)
+        self.assertTrue(any("冲突数" in n for n in m.notes))
+
+    def test_expected_conflict_satisfied(self):
+        run = self.mk_run(
+            [
+                [{"key": "issue:a.py:1", "value": "端口 8080", "confidence": 0.9}],
+                [{"key": "issue:a.py:1", "value": "端口 9090", "confidence": 0.9}],
+            ]
+        )
+        report = merge_results("t", run.results)
+        self.assertEqual(len(report.conflicts), 1)
+        m = score_case(self.case(expect_min_conflicts=1), run, report)
+        self.assertTrue(m.ok)
+
+    def test_empty_expectation_violated_by_fabricated_findings(self):
+        run = self.mk_run([[{"key": "issue:a.py:1", "value": "编的", "confidence": 1.0}]])
+        report = merge_results("t", run.results)
+        m = score_case(self.case(expect_no_findings=True), run, report)
+        self.assertFalse(m.ok)
+        self.assertTrue(any("零条事实" in n for n in m.notes))
+
+    def test_empty_expectation_satisfied(self):
+        run = self.mk_run([[], []])
+        report = merge_results("t", run.results)
+        m = score_case(self.case(expect_no_findings=True), run, report)
+        self.assertTrue(m.ok)
+
+
+class TestBaselineCommonCases(unittest.TestCase):
+    def test_new_cases_do_not_trigger_false_regression(self):
+        """新增样本不该被算成成本上涨，否则回退判定会被"加用例"绕过。"""
+        old = SuiteMetrics(
+            "fanout",
+            [
+                CaseMetrics("a", True, "ok", 1.0, 100, 100, 0),
+                CaseMetrics("b", True, "ok", 1.0, 100, 100, 0),
+            ],
+        )
+        new = SuiteMetrics(
+            "fanout",
+            [
+                CaseMetrics("a", True, "ok", 1.0, 100, 100, 0),
+                CaseMetrics("b", True, "ok", 1.0, 100, 100, 0),
+                CaseMetrics("c", True, "ok", 1.0, 900, 900, 0),
+            ],
+        )
+        self.assertEqual(compare(new, old.to_dict(), Thresholds()), [])
 
 
 if __name__ == "__main__":

@@ -32,6 +32,9 @@ class OrchestratorConfig:
     retry: RetryPolicy = None  # type: ignore[assignment]
     max_concurrency: int = 8
     approval_timeout_s: float = 300.0
+    # 写进 span 的模型标识。没有它，"换模型后失败率怎么变"只能靠外部记录，
+    # trace 里查不到出处
+    model_id: str = ""
 
     def __post_init__(self) -> None:
         if self.limits is None:
@@ -94,6 +97,7 @@ class Orchestrator:
             *(self._run_one(task_id, st, state) for st in subtasks),
         )
         wall_ms = int((time.monotonic() - started) * 1000)
+        self._emit_merge(task_id, results, wall_ms)
 
         run = TaskRun(task_id=task_id, results=list(results), wall_ms=wall_ms)
         # 缓存命中不产生实际消耗，汇总成本时排除，避免重复计费
@@ -165,6 +169,7 @@ class Orchestrator:
                 result, attempts = await call_with_retry(
                     lambda: self._invoke(subtask, budget),
                     self.config.retry,
+                    on_attempt=lambda n, exc: self._emit_attempt(task_id, subtask, n, exc),
                 )
             except TimeoutError:
                 return self._fail(
@@ -246,6 +251,47 @@ class Orchestrator:
         self._emit("subtask_fail", task_id, subtask, result)
         return result
 
+    def _emit_attempt(self, task_id: str, subtask: Subtask, attempt: int, exc: Exception) -> None:
+        """重试在 span 树里必须可见，否则"重试救回了多少"永远算不出来。"""
+        if self._on_span is None:
+            return
+        code = getattr(exc, "code", None)
+        retryable = bool(getattr(exc, "retryable", False))
+        self._on_span(
+            {
+                "event": "attempt_fail",
+                "span": f"agent.{subtask.role}.attempt",
+                "task_id": task_id,
+                "subtask_id": subtask.id,
+                "attempt": attempt,
+                "error_code": code,
+                "retryable": retryable,
+                "model": self.config.model_id,
+            }
+        )
+
+    def _emit_merge(self, task_id: str, results: list[SubtaskResult], wall_ms: int) -> None:
+        """归并阶段不能是黑盒：要知道几片成功、几片降级、多少条来自缓存/续跑。"""
+        if self._on_span is None:
+            return
+        ok = sum(1 for r in results if r.status in (Status.OK, Status.DEGRADED))
+        self._on_span(
+            {
+                "event": "merge",
+                "span": "orchestrator.merge",
+                "task_id": task_id,
+                "subtasks": len(results),
+                "ok": ok,
+                "failed": len(results) - ok,
+                "from_cache": sum(1 for r in results if r.from_cache),
+                "resumed": sum(1 for r in results if r.resumed),
+                "tokens": sum(r.tokens for r in results if not (r.from_cache or r.resumed)),
+                "wall_ms": wall_ms,
+                "model": self.config.model_id,
+                "elapsed_ms": wall_ms,
+            }
+        )
+
     def _emit(self, event: str, task_id: str, subtask: Subtask, result: SubtaskResult) -> None:
         if self._on_span is None:
             return
@@ -260,5 +306,8 @@ class Orchestrator:
                 "tool_calls": result.tool_calls,
                 "elapsed_ms": result.elapsed_ms,
                 "error_code": result.error_code,
+                "attempts": result.attempts,
+                "from_cache": result.from_cache,
+                "model": self.config.model_id,
             }
         )

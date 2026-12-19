@@ -101,6 +101,16 @@ def build_agents(case: Case | None = None) -> dict:
         for role, (t, lat, tc) in AGENT_PROFILE.items()
     }
     if case:
+        # 结论冲突样本：不同角色对同一 key 给相反 value，归并必须报未裁决
+        for role, claims in case.claims.items():
+            base = agents.get(role) or FakeAgent(role=role)
+            agents[role] = FakeAgent(
+                role=role,
+                tokens=base.tokens,
+                latency_s=base.latency_s,
+                tool_calls=base.tool_calls,
+                claims=dict(claims),
+            )
         for role, fault in case.faults.items():
             if fault.get("mode"):
                 agents[role] = ProbeAgent(role=role, mode=fault["mode"])
@@ -212,9 +222,10 @@ async def run_suite(cases: list[Case], variant: str):
             if variant == "fanout"
             else await run_case_single(case)
         )
-        metrics.cases.append(score_case(case, run))
+        report = merge_results(case.id, run.results)
+        metrics.cases.append(score_case(case, run, report))
         runs.append(run)
-        reports.append(merge_results(case.id, run.results))
+        reports.append(report)
 
     return metrics, aggregate(runs, reports)
 
