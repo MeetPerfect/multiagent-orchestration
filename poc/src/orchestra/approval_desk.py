@@ -9,6 +9,7 @@
     POST /api/approvals                 提交审批单 -> 202 {"ticket_id", "status": "pending"}
     GET  /api/approvals/<id>            查工单     -> 200 {"ticket_id", "status", "reason", "operator"}
     POST /api/approvals/<id>/decision   人工决定   -> 200 ticket
+    GET  /api/audit                     审计事件   -> 200 {"events": [...]}（未配 audit_path 时为空）
     GET  /                              浏览器审批台（pending 列表 + 批准/拒绝按钮）
 
 可选 bearer 校验：传了 token 时，三个 /api/ 端点都要求 `Authorization: Bearer <token>`；
@@ -159,6 +160,13 @@ class ApprovalDesk:
         with self._lock:
             return list(self._tickets.values())
 
+    def audit_events(self) -> list[dict[str, Any]]:
+        """读回审计事件（持锁，避免读到正在追加的半行）；没配 audit_path 返回 []。"""
+        with self._lock:
+            if self.audit_path is None:
+                return []
+            return load_audit(self.audit_path)
+
     def wait_until_decided(self, ticket_id: str, timeout_s: float | None = None) -> Ticket | None:
         """阻塞直到工单被决定（demo/测试用）。超时返回当前状态。"""
         with self._decided:
@@ -283,6 +291,19 @@ def make_handler(desk: ApprovalDesk, token: str | None = None):
                 return
 
             parts = [p for p in path.split("/") if p]
+            # /api/audit
+            if parts == ["api", "audit"]:
+                if not self._authorized():
+                    self._send(401, {"error": "unauthorized"})
+                    return
+                try:
+                    events = desk.audit_events()
+                except ValueError as exc:
+                    self._send(500, {"error": "audit log corrupted", "detail": str(exc)[:200]})
+                    return
+                self._send(200, {"events": events})
+                return
+
             # /api/approvals/<id>
             if len(parts) == 3 and parts[:2] == ["api", "approvals"]:
                 if not self._authorized():
