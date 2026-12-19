@@ -1,0 +1,220 @@
+"""findings 质量抽检：确定性抽样 → 人工标注表 → 准确率 + 置信度校准。
+
+到目前为止所有"质量"指标都是代理指标（关键词覆盖率、冲突数、agreements 数），
+**没有一条回答"这条结论对不对"**。这个模块把"准确率"变成可以算出来的东西：
+
+1. ``load_recordings`` 从真实模型输出（``fixtures/live-recordings/*.json``）里
+   读出全部 findings；
+2. ``sample`` 按 key 排序后确定性抽样——同一个 seed 抽到同一批，报告可复现；
+3. ``export_label_sheet`` 写成 CSV，``label`` 列留空给人填 ``correct`` / ``wrong``；
+4. ``score`` 读回标注算：总体准确率（precision）、按置信度分桶的校准、
+   按 shard 的分布。空 label 不计入分母。
+
+准确率的口径是**抽检样本中被标为 correct 的比例**，即 precision 的抽样子集估计；
+recall 不在这个口径里（要靠穷举/对照标注才知道），文档里别混着说。
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import random
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+LABEL_TRUE = {"correct", "1", "true", "y", "yes", "对"}
+LABEL_FALSE = {"wrong", "0", "false", "n", "no", "错"}
+
+SHEET_COLUMNS = ["finding_id", "shard", "key", "value", "confidence", "label", "note"]
+
+
+@dataclass(frozen=True)
+class Finding:
+    finding_id: str
+    shard: str
+    key: str
+    value: str
+    confidence: float
+
+    def to_row(self) -> dict[str, str]:
+        return {
+            "finding_id": self.finding_id,
+            "shard": self.shard,
+            "key": self.key,
+            "value": self.value,
+            "confidence": f"{self.confidence:.2f}",
+            "label": "",
+            "note": "",
+        }
+
+
+def load_recordings(path: str | Path) -> list[Finding]:
+    """读录音目录（或单个文件）。response 是一段 JSON 字符串：summary + findings。"""
+    p = Path(path)
+    files = sorted(p.glob("*.json")) if p.is_dir() else [p]
+    out: list[Finding] = []
+    for f in files:
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        shard = str(rec.get("shard") or f.stem)
+        try:
+            payload = json.loads(rec.get("response") or "{}")
+        except json.JSONDecodeError:
+            continue
+        for i, item in enumerate(payload.get("findings") or []):
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("key") or "").strip()
+            value = str(item.get("value") or "").strip()
+            if not key or not value:
+                continue
+            try:
+                conf = float(item.get("confidence", 1.0))
+            except (TypeError, ValueError):
+                conf = 1.0
+            out.append(
+                Finding(
+                    finding_id=f"{shard}#{i}",
+                    shard=shard,
+                    key=key,
+                    value=value,
+                    confidence=conf,
+                )
+            )
+    return out
+
+
+def sample(findings: list[Finding], n: int, seed: int = 0) -> list[Finding]:
+    """确定性抽样：先按 (key, shard) 排序，再用 seed 抽 n 条。
+
+    排序是为了不受录入顺序影响——同一批 findings 无论怎么排序，同一 seed 抽到的
+    都是同一批人，抽检结果才能跨版本比较。
+    """
+    ordered = sorted(findings, key=lambda f: (f.key, f.shard, f.finding_id))
+    if n >= len(ordered) or n <= 0:
+        return ordered
+    picked = random.Random(seed).sample(ordered, n)
+    return sorted(picked, key=lambda f: (f.key, f.shard, f.finding_id))
+
+
+def export_label_sheet(findings: list[Finding], out_path: str | Path) -> Path:
+    p = Path(out_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=SHEET_COLUMNS)
+        writer.writeheader()
+        for f in findings:
+            writer.writerow(f.to_row())
+    return p
+
+
+def parse_label(raw: str | None) -> bool | None:
+    """返回 None 表示未标注（空或无法识别的值都不计入分母）。"""
+    text = (raw or "").strip().lower()
+    if text in LABEL_TRUE:
+        return True
+    if text in LABEL_FALSE:
+        return False
+    return None
+
+
+def _bucket(conf: float) -> str:
+    lo = int(max(0.0, min(0.999, conf)) * 10) * 10
+    return f"{lo}-{lo + 10}%"
+
+
+def score(rows: list[dict[str, str]]) -> dict[str, Any]:
+    labeled = 0
+    correct = 0
+    by_conf: dict[str, dict[str, int]] = {}
+    by_shard: dict[str, dict[str, int]] = {}
+
+    for row in rows:
+        label = parse_label(row.get("label"))
+        if label is None:
+            continue
+        labeled += 1
+        is_ok = 1 if label else 0
+        correct += is_ok
+        conf = row.get("confidence") or "1.0"
+        try:
+            bucket = _bucket(float(conf))
+        except ValueError:
+            bucket = "?"
+        b = by_conf.setdefault(bucket, {"labeled": 0, "correct": 0})
+        b["labeled"] += 1
+        b["correct"] += is_ok
+        s = by_shard.setdefault(row.get("shard") or "?", {"labeled": 0, "correct": 0})
+        s["labeled"] += 1
+        s["correct"] += is_ok
+
+    def _rate(d: dict[str, int]) -> float:
+        return d["correct"] / d["labeled"] if d["labeled"] else 0.0
+
+    return {
+        "total": len(rows),
+        "labeled": labeled,
+        "unlabeled": len(rows) - labeled,
+        "correct": correct,
+        "accuracy": correct / labeled if labeled else None,
+        "by_confidence": {
+            k: {**v, "accuracy": round(_rate(v), 4)} for k, v in sorted(by_conf.items())
+        },
+        "by_shard": {
+            k: {**v, "accuracy": round(_rate(v), 4)} for k, v in sorted(by_shard.items())
+        },
+    }
+
+
+def load_sheet(path: str | Path) -> list[dict[str, str]]:
+    with Path(path).open(encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def render_report(metrics: dict[str, Any]) -> str:
+    if not metrics["labeled"]:
+        return (
+            f"标注 {metrics['labeled']}/{metrics['total']} 条——还没有可计算的准确率。"
+            "把 label 列填上 correct / wrong 再跑 --score。"
+        )
+    summary = (
+        f"已标注 {metrics['labeled']}/{metrics['total']} 条 · "
+        f"准确率 {metrics['accuracy']:.0%}（{metrics['correct']}/{metrics['labeled']}）"
+    )
+    lines = [summary, "按置信度分桶（校准：置信度 0.9 的桶里实际对不对）:"]
+    for bucket, v in metrics["by_confidence"].items():
+        lines.append(f"  {bucket:<8} n={v['labeled']:<3} correct={v['correct']:<3} {v['accuracy']:.0%}")
+    if metrics["by_shard"]:
+        lines.append("按 shard:")
+        for shard, v in metrics["by_shard"].items():
+            lines.append(f"  {shard:<10} n={v['labeled']:<3} correct={v['correct']:<3} {v['accuracy']:.0%}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="findings 质量抽检")
+    parser.add_argument("--recordings", default="fixtures/live-recordings")
+    parser.add_argument("--n", type=int, default=10, help="抽多少条（默认全取）")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--export", default="", help="导出标注表到 CSV")
+    parser.add_argument("--score", default="", help="读回已标注 CSV 算准确率")
+    args = parser.parse_args(argv)
+
+    if args.score:
+        rows = load_sheet(args.score)
+        print(render_report(score(rows)))
+        return 0
+
+    findings = load_recordings(args.recordings)
+    picked = sample(findings, args.n, args.seed)
+    out = args.export or "quality-sheet.csv"
+    path = export_label_sheet(picked, out)
+    print(f"共 {len(findings)} 条 findings，抽 {len(picked)} 条 → {path}")
+    print("把 label 列填成 correct / wrong 后：python -m orchestra.quality --score " + str(path))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
