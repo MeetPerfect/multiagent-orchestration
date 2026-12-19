@@ -75,6 +75,7 @@ jobs:
         run: |
           pip install ./poc
           orchestra-demo --runs 1
-          cd poc && orchestra-replay
-          cd poc && PYTHONPATH=src python examples/approval_demo.py --auto --port 0 --timeout 5
-          cd poc && PYTHONPATH=src python -m orchestra.quality --n 5 --export /tmp/quality-sheet.csv
+          # 子 shell 里 cd：同一 run 块共享 cwd，裸 cd 之后的步骤会找不到 poc/
+          (cd poc && orchestra-replay)
+          (cd poc && PYTHONPATH=src python examples/approval_demo.py --auto --port 0 --timeout 5)
+          (cd poc && PYTHONPATH=src python -m orchestra.quality --n 5 --export /tmp/quality-sheet.csv)
