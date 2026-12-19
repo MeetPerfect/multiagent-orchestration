@@ -12,9 +12,11 @@ import json
 from .agents import FakeAgent
 from .budget import BudgetLimits
 from .idempotency import NullResultStore, SqliteResultStore
+from .ledger import LedgerConfig, TokenLedger, ledger_from_env
 from .merger import merge_results
 from .models import Subtask, SubtaskKind
 from .orchestrator import Orchestrator, OrchestratorConfig
+from .quota import QuotaExceeded
 from .retry import RetryPolicy
 from .tracing import SpanCollector
 
@@ -40,9 +42,20 @@ async def main() -> None:
     parser.add_argument("--trace-out", default="", help="span 落盘 JSONL 路径")
     parser.add_argument("--runs", type=int, default=1, help="重复执行次数，验证幂等")
     parser.add_argument("--otel-endpoint", default="", help="OTLP/HTTP 地址，如 http://127.0.0.1:4318")
+    parser.add_argument("--ledger", default=":memory:", help="token 账本路径，默认内存")
+    parser.add_argument("--daily-tokens", type=int, default=0, help="日 token 上限；>0 才启用账本")
+    parser.add_argument("--reserve-ratio", type=float, default=0.0, help="单次 run 预占比例")
     args = parser.parse_args()
 
     store = SqliteResultStore(args.db) if args.db != "none" else NullResultStore()
+    ledger = (
+        TokenLedger(
+            args.ledger,
+            LedgerConfig(daily_tokens=args.daily_tokens, reserve_ratio=args.reserve_ratio),
+        )
+        if args.daily_tokens > 0
+        else ledger_from_env(args.ledger)
+    )
     collector = SpanCollector(args.trace_out or None)
     orch = Orchestrator(
         agents={
@@ -66,15 +79,33 @@ async def main() -> None:
             retry=RetryPolicy(max_attempts=3, initial_s=0.05, jitter=False),
         ),
         on_span=collector.on_event,
+        ledger=ledger,
     )
 
+    run = None
     for i in range(args.runs):
         # 每次 run 各开一条 trace：复用同一条的话，两次运行在 Collector 侧
         # 会挂成一条"内部互相穿插"的长 trace，没法按 run 下钻
         collector.begin_trace()
-        run = await orch.run("demo-task", build_scenario())
+        try:
+            run = await orch.run("demo-task", build_scenario())
+        except QuotaExceeded as exc:
+            print(f"\n=== run {i + 1} 被拒：日预算已耗尽（{exc.code}）===")
+            break
         print(f"\n=== run {i + 1} ===")
         print(json.dumps(run.summary(), ensure_ascii=False, indent=2))
+        if ledger is not None:
+            snap = ledger.snapshot("default")
+            print(
+                f"ledger: used={snap['used']} reserved={snap['reserved']} "
+                f"limit={snap['limit']} available={snap['available']}"
+            )
+
+    if run is None:
+        store.close()
+        if ledger is not None:
+            ledger.close()
+        return
 
     report = merge_results(run.task_id, run.results)
     print("\n=== merge ===")
@@ -94,6 +125,8 @@ async def main() -> None:
         )
         print(f"\nOTLP 导出 {len(collector.spans)} span → HTTP {code}（trace {collector.trace_id}）")
     store.close()
+    if ledger is not None:
+        ledger.close()
 
 
 def cli() -> None:
