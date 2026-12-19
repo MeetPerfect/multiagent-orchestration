@@ -42,6 +42,10 @@ class Subtask:
     role: str = "worker"
     # 高危操作（写库、发消息、下单）必须为 True，执行前挂审批
     requires_approval: bool = False
+    # 结论的"出处版本"：换模型、改 prompt 后旧缓存必须失效，否则会拿旧结论
+    # 当新结果用，且新旧结论会混在同一个 bucket 里
+    model_id: str = ""
+    prompt_version: str = ""
 
     def input_hash(self) -> str:
         raw = json.dumps(
@@ -53,7 +57,12 @@ class Subtask:
 
     def idempotency_key(self, task_id: str) -> str:
         # 带上 role：同 kind 同输入、不同角色是两个不同的子任务，不能串缓存
-        return f"{task_id}:{self.role}:{self.kind.value}:{self.input_hash()}"
+        base = f"{task_id}:{self.role}:{self.kind.value}:{self.input_hash()}"
+        # 版本段只在调用方显式给出版本时才拼，没给就保持原 key——
+        # 不给出处信息的调用方不该被迫改动 key，也不该被静默当成"版本已变"
+        if self.model_id or self.prompt_version:
+            return f"{base}:{self.model_id or '-'}@{self.prompt_version or '-'}"
+        return base
 
 
 @dataclass

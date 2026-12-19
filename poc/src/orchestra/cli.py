@@ -69,6 +69,9 @@ async def main() -> None:
     )
 
     for i in range(args.runs):
+        # 每次 run 各开一条 trace：复用同一条的话，两次运行在 Collector 侧
+        # 会挂成一条"内部互相穿插"的长 trace，没法按 run 下钻
+        collector.begin_trace()
         run = await orch.run("demo-task", build_scenario())
         print(f"\n=== run {i + 1} ===")
         print(json.dumps(run.summary(), ensure_ascii=False, indent=2))

@@ -35,6 +35,13 @@ class Case:
     runs: int = 1
     min_resumed: int = 0
     expect_error_codes: list[str] = field(default_factory=list)
+    # {role: {key: value}}：让指定角色给出互相矛盾的结论，用于把归并的
+    # 冲突判定纳入回归——冲突检测失效时，两条相反的"事实"会并列输出
+    claims: dict[str, dict[str, str]] = field(default_factory=dict)
+    # 归并后至少要有多少个冲突；0 表示不校验
+    expect_min_conflicts: int = 0
+    # 归并后必须是零条事实：验证"没找到"不会被当成"没跑"或被凑数
+    expect_no_findings: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Case:
@@ -63,6 +70,9 @@ class Case:
             runs=data.get("runs", 1),
             min_resumed=data.get("min_resumed", 0),
             expect_error_codes=data.get("expect_error_codes", []),
+            claims=data.get("claims", {}),
+            expect_min_conflicts=data.get("expect_min_conflicts", 0),
+            expect_no_findings=data.get("expect_no_findings", False),
         )
 
 
@@ -137,7 +147,7 @@ class SuiteMetrics:
         }
 
 
-def score_case(case: Case, run: TaskRun) -> CaseMetrics:
+def score_case(case: Case, run: TaskRun, report=None) -> CaseMetrics:
     joined = " ".join(r.summary for r in run.results)
     hit = sum(1 for kw in case.expect_keywords if kw in joined)
     coverage = hit / len(case.expect_keywords) if case.expect_keywords else 1.0
@@ -153,6 +163,13 @@ def score_case(case: Case, run: TaskRun) -> CaseMetrics:
     missing = [c for c in case.expect_error_codes if c not in codes]
     if missing:
         notes.append(f"缺少错误码 {missing}（实际 {sorted(codes)}）")
+    if report is not None:
+        if case.expect_min_conflicts and len(report.conflicts) < case.expect_min_conflicts:
+            notes.append(
+                f"冲突数 {len(report.conflicts)} < {case.expect_min_conflicts}"
+            )
+        if case.expect_no_findings and report.facts:
+            notes.append(f"期望零条事实，实际 {len(report.facts)} 条")
 
     return CaseMetrics(
         case_id=case.id,
@@ -179,9 +196,20 @@ class Thresholds:
 def compare(
     current: SuiteMetrics, baseline: dict[str, Any], th: Thresholds | None = None
 ) -> list[str]:
-    """返回回退项列表，空列表表示无回退。"""
+    """返回回退项列表，空列表表示无回退。
+
+    只比基线里也存在的那批 case：新增样本不该被算成"成本上涨"——
+    否则每加一条用例都会触发假回退，最后只能靠手改基线绕过，
+    回退判定就形同虚设。
+    """
     th = th or Thresholds()
     problems: list[str] = []
+
+    base_ids = {c["case_id"] for c in baseline.get("cases", [])}
+    if base_ids:
+        current = SuiteMetrics(
+            current.variant, [c for c in current.cases if c.case_id in base_ids]
+        )
 
     if current.success_rate < baseline["success_rate"] - th.max_success_drop:
         problems.append(

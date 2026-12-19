@@ -49,6 +49,10 @@ SYSTEM = """你是代码审查员。只输出 JSON，不要任何解释文字：
 - 同一条问题只出现一次，key 必须带文件路径与行号
 - 没发现问题就返回空 findings，不要凑数"""
 
+# prompt 版本：改 SYSTEM 或改下面 system_prompt 拼法时必须递增，
+# 否则新 prompt 会命中旧结论的缓存
+PROMPT_VERSION = "scan-v1"
+
 
 @dataclass
 class Shard:
@@ -155,6 +159,7 @@ async def run(args) -> int:
         from orchestra.tracing import SpanCollector
 
         collector = SpanCollector()
+        collector.begin_trace()  # 每次扫描一条独立 trace
         print(f"  链路导出: {otel_endpoint}（trace {collector.trace_id[:8]}…）")
 
     orch = Orchestrator(
@@ -163,6 +168,7 @@ async def run(args) -> int:
         config=OrchestratorConfig(
             limits=BudgetLimits(tokens=args.token_budget, seconds=args.timeout, tool_calls=0),
             retry=RetryPolicy(max_attempts=3, initial_s=2.0, factor=2.0, cap_s=20.0),
+            model_id=model,
         ),
         checkpoints=store,
         quota=QuotaManager(QuotaConfig(max_inflight_per_tenant=args.concurrency)),
@@ -179,6 +185,9 @@ async def run(args) -> int:
                 kind=SubtaskKind.CODE_SCAN,
                 input=f"仓库 {repo.name} 分片 {s.name}\n\n{body[: args.shard_cap]}",
                 role="scanner",
+                # 出处版本进幂等键：换模型或改 prompt 后旧缓存必须失效
+                model_id=model,
+                prompt_version=PROMPT_VERSION,
             )
         )
 
