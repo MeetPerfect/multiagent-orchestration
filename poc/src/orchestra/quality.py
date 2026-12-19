@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import random
 import sys
 from dataclasses import dataclass
@@ -145,10 +146,25 @@ def _bucket(conf: float) -> str:
     return f"{lo}-{lo + 10}%"
 
 
+def wilson_interval(correct: int, total: int, z: float = 1.96) -> tuple[float, float] | None:
+    """准确率的 Wilson 95% 置信区间（小样本比正态近似稳）；``total<=0`` 返回 None。"""
+    if total <= 0:
+        return None
+    if correct < 0 or correct > total:
+        raise ValueError("correct 必须在 [0, total] 内")
+    p = correct / total
+    z2 = z * z
+    denom = 1 + z2 / total
+    center = (p + z2 / (2 * total)) / denom
+    half = z * math.sqrt(p * (1 - p) / total + z2 / (4 * total * total)) / denom
+    return (round(max(0.0, center - half), 4), round(min(1.0, center + half), 4))
+
+
 def score(rows: list[dict[str, str]]) -> dict[str, Any]:
     labeled = 0
     correct = 0
     by_conf: dict[str, dict[str, int]] = {}
+    conf_sums: dict[str, float] = {}  # 每个桶的置信度之和，算 ECE 用实际均值而不是桶中点
     by_shard: dict[str, dict[str, int]] = {}
 
     for row in rows:
@@ -159,16 +175,32 @@ def score(rows: list[dict[str, str]]) -> dict[str, Any]:
         is_ok = 1 if label else 0
         correct += is_ok
         conf = row.get("confidence") or "1.0"
+        conf_value: float | None
         try:
-            bucket = _bucket(float(conf))
-        except ValueError:
-            bucket = "?"
+            conf_value = max(0.0, min(1.0, float(conf)))
+        except (TypeError, ValueError):
+            conf_value = None
+        bucket = _bucket(conf_value) if conf_value is not None else "?"
         b = by_conf.setdefault(bucket, {"labeled": 0, "correct": 0})
         b["labeled"] += 1
         b["correct"] += is_ok
+        if conf_value is not None:
+            conf_sums[bucket] = conf_sums.get(bucket, 0.0) + conf_value
         s = by_shard.setdefault(row.get("shard") or "?", {"labeled": 0, "correct": 0})
         s["labeled"] += 1
         s["correct"] += is_ok
+
+    # 期望校准误差 ECE：按桶加权 |桶内准确率 - 桶内平均置信度|（无置信度值的行不参与）
+    ece_num = 0.0
+    ece_n = 0
+    for bucket, v in by_conf.items():
+        if bucket == "?" or v["labeled"] == 0:
+            continue
+        mean_conf = conf_sums.get(bucket, 0.0) / v["labeled"]
+        acc = v["correct"] / v["labeled"]
+        ece_num += v["labeled"] * abs(acc - mean_conf)
+        ece_n += v["labeled"]
+    ece = round(ece_num / ece_n, 4) if ece_n else None
 
     def _rate(d: dict[str, int]) -> float:
         return d["correct"] / d["labeled"] if d["labeled"] else 0.0
@@ -179,6 +211,8 @@ def score(rows: list[dict[str, str]]) -> dict[str, Any]:
         "unlabeled": len(rows) - labeled,
         "correct": correct,
         "accuracy": correct / labeled if labeled else None,
+        "accuracy_ci95": wilson_interval(correct, labeled),
+        "ece": ece,
         "by_confidence": {
             k: {**v, "accuracy": round(_rate(v), 4)} for k, v in sorted(by_conf.items())
         },
@@ -199,11 +233,17 @@ def render_report(metrics: dict[str, Any]) -> str:
             f"标注 {metrics['labeled']}/{metrics['total']} 条——还没有可计算的准确率。"
             "把 label 列填上 correct / wrong 再跑 --score。"
         )
+    ci = metrics.get("accuracy_ci95")
+    ci_text = f"，95% CI {ci[0]:.0%}–{ci[1]:.0%}" if ci else ""
     summary = (
         f"已标注 {metrics['labeled']}/{metrics['total']} 条 · "
-        f"准确率 {metrics['accuracy']:.0%}（{metrics['correct']}/{metrics['labeled']}）"
+        f"准确率 {metrics['accuracy']:.0%}（{metrics['correct']}/{metrics['labeled']}{ci_text}）"
     )
-    lines = [summary, "按置信度分桶（校准：置信度 0.9 的桶里实际对不对）:"]
+    lines = [summary]
+    ece = metrics.get("ece")
+    if ece is not None:
+        lines.append(f"置信度校准 ECE {ece:.0%}（0 最好；越大说明置信度越不可信）")
+    lines.append("按置信度分桶（校准：置信度 0.9 的桶里实际对不对）:")
     for bucket, v in metrics["by_confidence"].items():
         lines.append(f"  {bucket:<8} n={v['labeled']:<3} correct={v['correct']:<3} {v['accuracy']:.0%}")
     if metrics["by_shard"]:
