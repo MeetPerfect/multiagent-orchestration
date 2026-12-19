@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -48,7 +50,11 @@ class TokenLedger:
     def __init__(self, path: str = ":memory:", config: LedgerConfig | None = None) -> None:
         self.config = config or LedgerConfig()
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(path, check_same_thread=False)
+        # isolation_level=None：autocommit，事务边界由 _tx 显式管理。
+        # 不能依赖 sqlite3 的隐式事务（"开没开事务"取决于上一句是读还是写），
+        # 多进程共用一个 ledger.db 时只有 BEGIN IMMEDIATE 才能保证
+        # "读剩余额度 → 预占"整段不被另一个进程插进来。
+        self._conn = sqlite3.connect(path, check_same_thread=False, timeout=10.0, isolation_level=None)
         self._conn.execute(
             """
             CREATE TABLE IF NOT EXISTS token_ledger (
@@ -63,13 +69,33 @@ class TokenLedger:
         # 旧库补列：reserved 是后加的，已有 ledger.db 不该因为升级就打不开
         cols = {row[1] for row in self._conn.execute("PRAGMA table_info(token_ledger)")}
         if "reserved" not in cols:
-            self._conn.execute(
-                "ALTER TABLE token_ledger ADD COLUMN reserved INTEGER NOT NULL DEFAULT 0"
-            )
-        self._conn.commit()
+            try:
+                self._conn.execute(
+                    "ALTER TABLE token_ledger ADD COLUMN reserved INTEGER NOT NULL DEFAULT 0"
+                )
+            except sqlite3.OperationalError as exc:
+                # 两个进程同时升级旧库：另一个先改了列，这里 re-raise 仅当列仍缺
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
     def close(self) -> None:
         self._conn.close()
+
+    @contextmanager
+    def _tx(self) -> Iterator[None]:
+        """写事务：BEGIN IMMEDIATE 一开始就拿写锁，读-改-写之间别人插不进来。
+
+        没有它时同进程靠 ``threading.Lock`` 够用，但多进程各开一个连接共用同一个
+        ledger.db 时，"读到 reserved=0 → 两个进程都 UPDATE"是可能的。
+        """
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        else:
+            self._conn.execute("COMMIT")
 
     def used(self, tenant: str, day: str | None = None) -> int:
         day = day or _today()
@@ -98,15 +124,14 @@ class TokenLedger:
         day = day or _today()
         if tokens < 0:
             raise ValueError("tokens 不能为负")
-        with self._lock:
+        with self._lock, self._tx():
             self._conn.execute(
                 """
-                INSERT INTO token_ledger (tenant, day, tokens) VALUES (?, ?, ?)
+                INSERT INTO token_ledger (tenant, day, tokens, reserved) VALUES (?, ?, ?, 0)
                 ON CONFLICT(tenant, day) DO UPDATE SET tokens = tokens + excluded.tokens
                 """,
                 (tenant, day, tokens),
             )
-            self._conn.commit()
             return self.used(tenant, day)
 
     def charge_or_raise(self, tenant: str, tokens: int, day: str | None = None) -> int:
@@ -150,7 +175,7 @@ class TokenLedger:
         if amount < 0:
             raise ValueError("预占额度不能为负")
         day = day or _today()
-        with self._lock:
+        with self._lock, self._tx():
             self._conn.execute(
                 "INSERT OR IGNORE INTO token_ledger(tenant, day, tokens, reserved) VALUES (?, ?, 0, 0)",
                 (tenant, day),
@@ -160,7 +185,6 @@ class TokenLedger:
             ).fetchone()
             used, held = int(row[0]), int(row[1])
             if used >= self.config.daily_tokens or used + held + amount > self.config.daily_tokens:
-                self._conn.commit()
                 raise QuotaExceeded(
                     f"租户 {tenant} 今日 token 已用 {used}、已预占 {held}，"
                     f"本次预占 {amount}，超过日上限 {self.config.daily_tokens}",
@@ -171,7 +195,6 @@ class TokenLedger:
                     "UPDATE token_ledger SET reserved = reserved + ? WHERE tenant=? AND day=?",
                     (amount, tenant, day),
                 )
-            self._conn.commit()
         return Reservation(self, tenant, day, amount)
 
 class Reservation:
@@ -197,16 +220,16 @@ class Reservation:
             raise ValueError("tokens 不能为负")
         self.settled = True
         with self.ledger._lock:
-            self.ledger._conn.execute(
-                """
-                UPDATE token_ledger
-                SET reserved = MAX(0, reserved - ?), tokens = tokens + ?
-                WHERE tenant=? AND day=?
-                """,
-                (self.amount, actual_tokens, self.tenant, self.day),
-            )
-            self.ledger._conn.commit()
-        return self.ledger.used(self.tenant, self.day)
+            with self.ledger._tx():
+                self.ledger._conn.execute(
+                    """
+                    UPDATE token_ledger
+                    SET reserved = MAX(0, reserved - ?), tokens = tokens + ?
+                    WHERE tenant=? AND day=?
+                    """,
+                    (self.amount, actual_tokens, self.tenant, self.day),
+                )
+            return self.ledger.used(self.tenant, self.day)
 
     def release(self) -> None:
         """放弃本次预占（run 抛异常 / 被取消），不记消耗。"""
@@ -215,7 +238,7 @@ class Reservation:
         self.released = True
         if not self.amount:
             return
-        with self.ledger._lock:
+        with self.ledger._lock, self.ledger._tx():
             self.ledger._conn.execute(
                 """
                 UPDATE token_ledger
@@ -224,4 +247,3 @@ class Reservation:
                 """,
                 (self.amount, self.tenant, self.day),
             )
-            self.ledger._conn.commit()
