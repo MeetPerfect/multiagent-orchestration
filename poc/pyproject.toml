@@ -3,7 +3,21 @@ name = "orchestra-poc"
 version = "0.1.0"
 description = "多智能体编排最小骨架：扇出-汇聚、三级预算、幂等、可观测"
 requires-python = ">=3.11"
+readme = "README.md"
+license = { text = "MIT" }
 dependencies = []
+keywords = ["multi-agent", "orchestration", "llm", "fanout-fanin", "python"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+]
+
+[project.urls]
+Repository = "https://github.com/MeetPerfect/multiagent-orchestration"
 
 [project.optional-dependencies]
 otel = ["opentelemetry-sdk>=1.27"]

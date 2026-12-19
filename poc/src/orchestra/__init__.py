@@ -20,6 +20,7 @@ from .approval_webhook import WebhookApprovalGate
 from .budget import Budget, BudgetLimits
 from .checkpoint import NullCheckpointStore, RunState, SqliteCheckpointStore
 from .credentials import Credential, CredentialBroker, CredentialError
+from .dispatch import DispatchConfig, DispatchReport, MQDispatcher
 from .errors import (
     BudgetExceeded,
     FatalError,
@@ -37,7 +38,9 @@ from .models import (
     SubtaskResult,
     TaskRun,
 )
+from .mq import Message, SQLiteQueue
 from .orchestrator import Orchestrator, OrchestratorConfig
+from .otel import build_payload, export_otlp, to_otlp_span
 from .quality import (
     Finding,
     export_label_sheet,
@@ -82,12 +85,16 @@ __all__ = [
     "Dashboard",
     "Decision",
     "DenyAll",
+    "DispatchConfig",
+    "DispatchReport",
     "FakeAgent",
     "FatalError",
     "Finding",
     "FunctionTool",
     "LedgerConfig",
+    "MQDispatcher",
     "MergedReport",
+    "Message",
     "NullCheckpointStore",
     "NullResultStore",
     "OrchestrationError",
@@ -101,6 +108,7 @@ __all__ = [
     "RetryPolicy",
     "RetryableError",
     "RunState",
+    "SQLiteQueue",
     "SpanCollector",
     "SqliteCheckpointStore",
     "SqliteResultStore",
@@ -122,8 +130,10 @@ __all__ = [
     "WebhookApprovalGate",
     "aggregate",
     "backoff_schedule",
+    "build_payload",
     "call_with_retry",
     "export_label_sheet",
+    "export_otlp",
     "ledger_from_env",
     "load_audit",
     "load_recordings",
@@ -137,6 +147,7 @@ __all__ = [
     "sample",
     "score",
     "sql_ident",
+    "to_otlp_span",
     "to_prometheus",
     "traceparent",
 ]
