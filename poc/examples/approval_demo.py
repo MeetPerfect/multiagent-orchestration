@@ -58,9 +58,10 @@ async def main() -> int:
     parser.add_argument("--auto", action="store_true", help="后台自动批准（仅演示）")
     parser.add_argument("--timeout", type=float, default=60.0, help="等待审批人决定的秒数")
     parser.add_argument("--audit", default="", help="审计 JSONL 落盘路径（默认不落盘）")
+    parser.add_argument("--restore", action="store_true", help="启动时从 --audit 回放恢复未决/已决工单")
     args = parser.parse_args()
 
-    desk = ApprovalDesk(audit_path=args.audit or None)
+    desk = ApprovalDesk(audit_path=args.audit or None, restore=args.restore)
     server = ApprovalDeskServer(desk, port=args.port)
     server.start()
     print(f"审批台: http://127.0.0.1:{server.port}/   （待审批单会出现在这里）")
