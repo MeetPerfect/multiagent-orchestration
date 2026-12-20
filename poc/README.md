@@ -173,7 +173,7 @@ report = await dispatcher.run("scan:repo", subtasks)   # 每条消息头带 trac
 - **worker 自动续租**：`orchestra.worker` 新增 `--visibility-s`（默认 30s，`<=0` 报参数错退出码 2），`VisibilityHeartbeat` 线程按 `visibility_s / 3` 周期对当前消息调 `extend_visibility(..., expected_attempts=msg.attempts)`，处理结束 `finally: hb.stop()`（Event 立即唤醒）；续租返回 False 说明消息已被重投给别人 → 置 `lost=True` 停手不抢；续租成功计数 `extended`
 - **失败重投指数退避**：`worker.retry_delay(attempt, base_s, *, max_s=300.0)` 返回 `base_s * 2**(attempt-1)` 封顶 `max_s`（`base_s=0` 立即重投；`attempt<1 / base_s<0 / max_s<=0` 抛 `ValueError`）；`orchestra.worker --retry-backoff-s`（默认 0，负数报参数错退出码 2）重投时走 `nack(..., delay_s=delay)`，输出行多带 `delay_s` 字段
 - **死信保留链路头**：进 dead 的消息照样带 traceparent，事后能对着 trace 查
-- **死信重放 / 清理**：`SQLiteQueue.redrive(topic=None, *, delay_s=0.0) -> int` 把 dead 置回 ready（attempts 归零、headers 原样保留，重放后的重试仍挂在同一条 trace 下）；`delay_s > 0` 重放为延迟可见（`visible_at = now + delay_s`）用于错峰重放，负数按 0；`purge_dead(topic=None) -> int` 物理删除。CLI 入口 `worker --redrive-dead [--redrive-delay-s N]` / `--purge-dead`（`--redrive-delay-s` 负数退出码 2），配合 `--max 0` 只做运维动作不消费
+- **死信重放 / 清理**：`SQLiteQueue.redrive(topic=None, *, delay_s=0.0) -> int` 把 dead 置回 ready（attempts 归零、headers 原样保留，重放后的重试仍挂在同一条 trace 下）；`delay_s > 0` 重放为延迟可见（`visible_at = now + delay_s`）用于错峰重放，负数按 0；`purge_dead(topic=None) -> int` 物理删除。CLI 入口 `worker --redrive-dead [--redrive-delay-s N]` / `--purge-dead`（`--redrive-delay-s` 负数退出码 2；仅延迟 > 0 时输出带 `delay_s`，兼容旧输出形状），配合 `--max 0` 只做运维动作不消费
 
 验收脚本：`PYTHONPATH=src python3 examples/mq_demo.py --tasks 3`，真起 3 个子进程，
 校验同一条 trace、父子关系、往返回调链，不满足退出码 1。

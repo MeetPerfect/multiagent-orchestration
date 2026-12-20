@@ -201,12 +201,10 @@ def main() -> None:
     q = SQLiteQueue(args.queue)
     if args.redrive_dead:
         n = q.redrive(args.topic, delay_s=args.redrive_delay_s)
-        print(
-            json.dumps(
-                {"action": "redrive-dead", "topic": args.topic, "count": n, "delay_s": args.redrive_delay_s},
-                ensure_ascii=False,
-            )
-        )
+        line: dict[str, Any] = {"action": "redrive-dead", "topic": args.topic, "count": n}
+        if args.redrive_delay_s > 0:
+            line["delay_s"] = args.redrive_delay_s
+        print(json.dumps(line, ensure_ascii=False))
     if args.purge_dead:
         n = q.purge_dead(args.topic)
         print(json.dumps({"action": "purge-dead", "topic": args.topic, "count": n}, ensure_ascii=False))
