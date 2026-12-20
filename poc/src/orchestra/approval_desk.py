@@ -12,6 +12,7 @@
     GET  /api/approvals/<id>            查工单     -> 200 {"ticket_id", "status", "reason", "operator"}
     POST /api/approvals/<id>/decision   人工决定   -> 200 ticket
     GET  /api/audit                     审计事件   -> 200 {"events": [...]}（未配 audit_path 时为空）
+                                        支持 ?event= &ticket_id= &limit=（最近 N 条）过滤
     GET  /                              浏览器审批台（pending 列表 + 批准/拒绝按钮）
 
 可选 bearer 校验：传了 token 时，所有 /api/ 端点都要求 `Authorization: Bearer <token>`；
@@ -250,12 +251,31 @@ class ApprovalDesk:
             items = items[:limit]
         return items, total
 
-    def audit_events(self) -> list[dict[str, Any]]:
-        """读回审计事件（持锁，避免读到正在追加的半行）；没配 audit_path 返回 []。"""
+    def audit_events(
+        self,
+        *,
+        event: str | None = None,
+        ticket_id: str | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """读回审计事件（持锁，避免读到正在追加的半行）；没配 audit_path 返回 []。
+
+        可选过滤：``event``（created / decided / decide_ignored）、``ticket_id``；
+        ``limit`` 取筛选后最近的 N 条（N=0 返回 []，负数抛 ValueError）。
+        """
+        if limit is not None and limit < 0:
+            raise ValueError("limit 必须是非负整数")
         with self._lock:
             if self.audit_path is None:
                 return []
-            return load_audit(self.audit_path)
+            events = load_audit(self.audit_path)
+        if event is not None:
+            events = [e for e in events if e.get("event") == event]
+        if ticket_id is not None:
+            events = [e for e in events if e.get("ticket_id") == ticket_id]
+        if limit is not None:
+            events = events[-limit:] if limit else []
+        return events
 
     def wait_until_decided(self, ticket_id: str, timeout_s: float | None = None) -> Ticket | None:
         """阻塞直到工单被决定（demo/测试用）。超时返回当前状态。"""
@@ -395,13 +415,26 @@ def make_handler(desk: ApprovalDesk, token: str | None = None):
                 return
 
             parts = [p for p in path.split("/") if p]
-            # /api/audit
+            # /api/audit?event=&ticket_id=&limit=
             if parts == ["api", "audit"]:
                 if not self._authorized():
                     self._send(401, {"error": "unauthorized"})
                     return
+                qs = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+                event = qs.get("event", [""])[-1] or None
+                ticket_id = qs.get("ticket_id", [""])[-1] or None
+                limit: int | None = None
+                if qs.get("limit", [""])[-1] != "":
+                    try:
+                        limit = int(qs["limit"][-1])
+                    except ValueError:
+                        self._send(400, {"error": "limit 必须是非负整数"})
+                        return
+                    if limit < 0:
+                        self._send(400, {"error": "limit 必须是非负整数"})
+                        return
                 try:
-                    events = desk.audit_events()
+                    events = desk.audit_events(event=event, ticket_id=ticket_id, limit=limit)
                 except ValueError as exc:
                     self._send(500, {"error": "audit log corrupted", "detail": str(exc)[:200]})
                     return

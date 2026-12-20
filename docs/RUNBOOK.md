@@ -1,7 +1,7 @@
 # Estuary · 值班运维手册（Runbook）
 
 > 适用于 `poc/` 下的代码。命令默认在 **`poc/` 目录**下执行（`PYTHONPATH=src python3 …`）。
-> 所有命令都在本仓库 488 个用例对应的 main 上验证过，可直接复制。
+> 所有命令都在本仓库 497 个用例对应的 main 上验证过，可直接复制。
 
 ## 0. 一键体检
 
@@ -96,7 +96,7 @@ PYTHONPATH=src python3 examples/approval_demo.py --port 8765 --audit approvals.j
 
 - 审计文件是 append-only JSONL：`created` / `decided` / `decide_ignored`。
 - HTTP 查看（如启了 `token`，与 `/api/` 一样带 `Authorization: Bearer <token>`）：
-  `GET /api/audit` → `{"events": [...]}`；审计文件损坏时回 500 `audit log corrupted`。
+  `GET /api/audit` → `{"events": [...]}`（可加 `?event=decided&ticket_id=<id>&limit=50` 过滤，`limit` 取最近 N 条）；审计文件损坏时回 500 `audit log corrupted`。
 - 代码读回：`from orchestra import load_audit; load_audit("approvals.jsonl")`（坏行抛 `ValueError` 带行号）。
 - **fail-closed**：审计写失败会抛 `OSError`，工单保持 `pending`——先修磁盘/权限再批。
 - 重启恢复：`ApprovalDesk(audit_path=..., restore=True)`（或 `approval_demo.py --audit <path> --restore`）从审计 JSONL 回放工单表；审计损坏抛 `ValueError` 不半恢复。
