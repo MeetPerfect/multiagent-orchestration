@@ -177,6 +177,9 @@ def main() -> None:
     ap.add_argument("--max-attempts", type=int, default=3)
     ap.add_argument("--result-topic", help="处理完成后把结果投到这个 topic（带 traceparent）")
     ap.add_argument("--redrive-dead", action="store_true", help="开始消费前把死信重放回 ready（attempts 归零）")
+    ap.add_argument(
+        "--redrive-delay-s", type=float, default=0.0, help="配合 --redrive-dead：重放后延迟多少秒才可见（默认 0 立即）"
+    )
     ap.add_argument("--purge-dead", action="store_true", help="开始消费前物理删除死信")
     ap.add_argument(
         "--visibility-s", type=float, default=30.0, help="消息可见性超时秒数；处理中按 1/3 周期续租"
@@ -192,11 +195,16 @@ def main() -> None:
         ap.error("--visibility-s 必须为正数")
     if args.retry_backoff_s < 0:
         ap.error("--retry-backoff-s 不能为负数")
+    if args.redrive_delay_s < 0:
+        ap.error("--redrive-delay-s 不能为负数")
 
     q = SQLiteQueue(args.queue)
     if args.redrive_dead:
-        n = q.redrive(args.topic)
-        print(json.dumps({"action": "redrive-dead", "topic": args.topic, "count": n}, ensure_ascii=False))
+        n = q.redrive(args.topic, delay_s=args.redrive_delay_s)
+        line: dict[str, Any] = {"action": "redrive-dead", "topic": args.topic, "count": n}
+        if args.redrive_delay_s > 0:
+            line["delay_s"] = args.redrive_delay_s
+        print(json.dumps(line, ensure_ascii=False))
     if args.purge_dead:
         n = q.purge_dead(args.topic)
         print(json.dumps({"action": "purge-dead", "topic": args.topic, "count": n}, ensure_ascii=False))

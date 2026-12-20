@@ -191,17 +191,20 @@ class SQLiteQueue:
                 for r in rows
             ]
 
-    def redrive(self, topic: str | None = None) -> int:
-        """把死信（state='dead'）重放回 ready：attempts 归零、立即可见；返回重放条数。
+    def redrive(self, topic: str | None = None, *, delay_s: float = 0.0) -> int:
+        """把死信（state='dead'）重放回 ready：attempts 归零、返回重放条数。
 
         header 原样保留（含 traceparent），重放后的重试仍挂在同一条链路上。
+        ``delay_s > 0`` 时重放为「延迟可见」（visible_at = now + delay_s），用于错峰重放
+        避免一次把大量死信同时打回队列；负数按 0 处理（立即可见）。
         """
         with self._lock:
-            sql = "UPDATE messages SET state='ready', visible_at=0, attempts=0 WHERE state='dead'"
-            args: tuple[Any, ...] = ()
+            visible_at = time.time() + delay_s if delay_s > 0 else 0.0
+            sql = "UPDATE messages SET state='ready', visible_at=?, attempts=0 WHERE state='dead'"
+            args: tuple[Any, ...] = (visible_at,)
             if topic:
                 sql += " AND topic=?"
-                args = (topic,)
+                args = (*args, topic)
             cur = self._conn.execute(sql, args)
             self._conn.commit()
             return int(cur.rowcount)
