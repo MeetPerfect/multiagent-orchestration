@@ -1,7 +1,7 @@
 # Estuary · 值班运维手册（Runbook）
 
 > 适用于 `poc/` 下的代码。命令默认在 **`poc/` 目录**下执行（`PYTHONPATH=src python3 …`）。
-> 所有命令都在本仓库 483 个用例对应的 main 上验证过，可直接复制。
+> 所有命令都在本仓库 488 个用例对应的 main 上验证过，可直接复制。
 
 ## 0. 一键体检
 
@@ -109,6 +109,7 @@ PYTHONPATH=src python3 examples/approval_demo.py --port 8765 --audit approvals.j
 | OTLP 导出 | `orchestra.cli --otel-endpoint http://127.0.0.1:4318 --runs 1` |
 | span 落盘 | `--trace-out spans.jsonl`（JSONL） |
 | 跨进程 traceparent | `examples/mq_demo.py --tasks 3 --work-s 0.1`（同 CI） |
+| 回放结果 JSON | `orchestra.replay --json-out out.json`（`ok` / `baseline_found` / `problems` / `variants`，适合 CI 归档） |
 | 真实模型调用 | `examples/live_scan.py`（`.env` 里的 `OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL`；`RELAY_BLOCKED` 说明中转被反蒸馏拦截） |
 
 ## 7. 环境变量速查
