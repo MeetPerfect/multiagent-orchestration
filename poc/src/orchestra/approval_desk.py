@@ -46,6 +46,9 @@ MAX_BODY_BYTES = 64 * 1024
 # 列表接口单页上限：调用方传更大的 limit 会被夹到 500，防止一次拉全表
 MAX_LIST_LIMIT = 500
 
+# 浏览器审批台"最近已决"最多显示多少条（新的在前）
+RECENT_DECIDED_LIMIT = 10
+
 
 class _BodyError(Exception):
     """请求体校验失败：携带要回给客户端的状态码与错误信息。"""
@@ -299,10 +302,16 @@ _PAGE = """<!doctype html>
  button {{ padding:6px 14px; border-radius:6px; border:1px solid #d1d5db; background:#fff; cursor:pointer; }}
  button.ok {{ background:#2563eb; color:#fff; border-color:#2563eb; }}
  .empty {{ color:#6b7280; }}
+ h2 {{ font-size:15px; margin-top:26px; }}
+ .decided {{ background:#fff; border:1px solid #e5e7eb; border-radius:10px; padding:10px 14px;
+             margin-bottom:8px; color:#374151; font-size:14px; }}
+ .badge-ok {{ color:#16a34a; font-weight:600; }} .badge-no {{ color:#dc2626; font-weight:600; }}
 </style>
 <h1>审批台</h1>
 <div class="meta">待审批 {pending} 张 · 共 {total} 张</div>
 {body}
+<h2>最近已决</h2>
+{decided_body}
 <script>
 async function decide(id, approved) {{
   await fetch('/api/approvals/' + id + '/decision', {{
@@ -345,7 +354,29 @@ def _render_page(desk: ApprovalDesk) -> bytes:
                 "</div>"
             )
         body = "\n".join(rows)
-    page = _PAGE.format(pending=len(pend), total=len(tickets), body=body)
+    decided = sorted(
+        (t for t in tickets if t.status != "pending"),
+        key=lambda t: (t.decided_at or 0.0, t.id),
+        reverse=True,
+    )[:RECENT_DECIDED_LIMIT]
+    if not decided:
+        decided_body = '<div class="decided empty">暂无已决工单。</div>'
+    else:
+        drows = []
+        for t in decided:
+            is_ok = t.status == "approved"
+            badge = '<span class="badge-ok">批准</span>' if is_ok else '<span class="badge-no">拒绝</span>'
+            drows.append(
+                '<div class="decided">'
+                f'<span class="tid">#{html.escape(t.id)}</span> · {badge}'
+                f' · {html.escape(t.operator or "unknown")}'
+                f' · {html.escape(t.reason or "")}'
+                "</div>"
+            )
+        decided_body = "\n".join(drows)
+    page = _PAGE.format(
+        pending=len(pend), total=len(tickets), body=body, decided_body=decided_body
+    )
     return page.encode("utf-8")
 
 
