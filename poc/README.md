@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-521 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+527 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -20,7 +20,7 @@ PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表�
 PYTHONPATH=src python3 -m orchestra.replay --json-out out.json  # 机器可读结果：ok/baseline_found/problems/variants
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 521 个用例
+python3 -m unittest discover -s tests -v                 # 527 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -305,7 +305,7 @@ agents = {"researcher": LLMAgent(role="researcher", client=client, system_prompt
 src/orchestra/
   orchestrator.py  扇出-汇聚编排，异常收敛成 SubtaskResult，不让单分支炸掉整池
   budget.py        三级预算：output token / 墙钟 / 工具调用次数
-  idempotency.py   幂等键 {task_id}:{subtask_type}:{input_hash} + SQLite 主键去重
+  idempotency.py   幂等键 {task_id}:{subtask_type}:{input_hash} + SQLite 主键去重（SqliteResultStore 内部 RLock 线程安全，并发 get 过期键只删一次）
   retry.py         仅可重试错误退避（Temporal 默认：系数 2.0、上限 100×initial）
   agents.py        子 agent 协议 + 可注入故障的 FakeAgent
   merger.py        结构化结论归并：置信度钳制、key 归一化、加权多数票、平票标记未裁决
@@ -315,7 +315,7 @@ src/orchestra/
   approval.py      高危操作审批闸门，未配置/超时/异常一律 fail-closed
   approval_webhook.py  HTTP 审批入口：blocking POST / poll 轮询，一切异常 fail-closed
   approval_desk.py     内存审批台：工单账本 + ThreadingHTTPServer + 浏览器审批页 + JSONL 审计（fail-closed）
-  checkpoint.py    run 级断点续跑：每完成一个子任务落一次状态，重启后跳过已完成分支；purge_stale 清理老状态
+  checkpoint.py    run 级断点续跑：每完成一个子任务落一次状态，重启后跳过已完成分支；purge_stale 清理老状态；SqliteCheckpointStore 内部 RLock 线程安全
   tools.py         工具注册表 + 角色白名单 + 预算计数 + 不可信输出包装
   credentials.py   按任务签发凭证：scope / 有效期 / task_id 三重校验
   quota.py         并发配额：租户在途上限、子任务数上限，超限拒绝而非排队
@@ -332,7 +332,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             521 个用例，覆盖下面判据
+tests/             527 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py

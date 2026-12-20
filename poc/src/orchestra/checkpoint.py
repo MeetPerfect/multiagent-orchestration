@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,27 +68,32 @@ class CheckpointStore(Protocol):
 
 class SqliteCheckpointStore:
     def __init__(self, path: str | Path = ":memory:") -> None:
-        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        # 单连接放开 check_same_thread 后必须自己互斥：多线程/心跳线程可能并发读写
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(path), check_same_thread=False, timeout=30)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
 
     def get(self, task_id: str) -> RunState | None:
-        row = self._conn.execute(
-            "SELECT payload FROM run_state WHERE task_id = ?", (task_id,)
-        ).fetchone()
-        return RunState.from_dict(json.loads(row[0])) if row else None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload FROM run_state WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            return RunState.from_dict(json.loads(row[0])) if row else None
 
     def put(self, state: RunState) -> None:
-        self._conn.execute(
-            "INSERT OR REPLACE INTO run_state(task_id, payload, updated_at) VALUES (?, ?, ?)",
-            (state.task_id, json.dumps(state.to_dict(), ensure_ascii=False), time.time()),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO run_state(task_id, payload, updated_at) VALUES (?, ?, ?)",
+                (state.task_id, json.dumps(state.to_dict(), ensure_ascii=False), time.time()),
+            )
+            self._conn.commit()
 
     def clear(self, task_id: str) -> None:
-        self._conn.execute("DELETE FROM run_state WHERE task_id = ?", (task_id,))
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute("DELETE FROM run_state WHERE task_id = ?", (task_id,))
+            self._conn.commit()
 
     def purge_stale(self, max_age_s: float, now: float | None = None) -> int:
         """删除最后更新早于 ``now - max_age_s`` 的 checkpoint，返回删除条数。
@@ -98,12 +104,14 @@ class SqliteCheckpointStore:
         if max_age_s <= 0:
             raise ValueError("max_age_s 必须为正数")
         cutoff = (time.time() if now is None else now) - max_age_s
-        cur = self._conn.execute("DELETE FROM run_state WHERE updated_at < ?", (cutoff,))
-        self._conn.commit()
-        return max(0, cur.rowcount or 0)
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM run_state WHERE updated_at < ?", (cutoff,))
+            self._conn.commit()
+            return max(0, cur.rowcount or 0)
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
 
 class NullCheckpointStore:
