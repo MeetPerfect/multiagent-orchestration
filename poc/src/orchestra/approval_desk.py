@@ -16,6 +16,10 @@
 
 可选 bearer 校验：传了 token 时，所有 /api/ 端点都要求 `Authorization: Bearer <token>`；
 审批台页面 GET / 不校验（人直接点开）。
+
+持久化：配了 ``audit_path`` 时，``ApprovalDesk(audit_path=..., restore=True)`` 或显式调用
+``restore_from_audit()`` 会把 JSONL 审计回放成工单表（created 建单、decided 落状态，
+decide_ignored 与无对应建单的 decided 跳过；审计损坏直接抛 ValueError，不半恢复）。
 """
 
 from __future__ import annotations
@@ -102,11 +106,13 @@ class ApprovalDesk:
     宁可拒批也不留下"批了但没痕迹"的记录。
     """
 
-    def __init__(self, *, audit_path: str | Path | None = None) -> None:
+    def __init__(self, *, audit_path: str | Path | None = None, restore: bool = False) -> None:
         self._lock = threading.Lock()
         self._tickets: dict[str, Ticket] = {}
         self._decided = threading.Condition(self._lock)
         self.audit_path = Path(audit_path) if audit_path is not None else None
+        if restore:
+            self.restore_from_audit()
 
     def _audit(self, event: str, **fields: Any) -> None:
         """追加一行 JSONL 审计（调用方持锁）；没配 audit_path 时 no-op。"""
@@ -178,6 +184,46 @@ class ApprovalDesk:
     def all(self) -> list[Ticket]:
         with self._lock:
             return list(self._tickets.values())
+
+    def restore_from_audit(self) -> int:
+        """按审计 JSONL 回放重建工单表（进程重启后恢复），返回恢复的工单数。
+
+        只认 ``created``（建单）与 ``decided``（落状态）两类事件；``decide_ignored`` 是审计噪音、
+        跳过；没有对应 ``created`` 的 ``decided`` 也跳过（不凭空造单）。审计文件缺失返回 0；
+        损坏抛 ValueError——宁可起不来也不带着半截审批状态对外服务。
+        """
+        if self.audit_path is None:
+            return 0
+        events = load_audit(self.audit_path)
+        restored: dict[str, Ticket] = {}
+        for ev in events:
+            tid = ev.get("ticket_id")
+            if not isinstance(tid, str) or not tid:
+                continue
+            kind = ev.get("event")
+            if kind == "created":
+                req = ev.get("request")
+                created_at = ev.get("created_at")
+                restored[tid] = Ticket(
+                    id=tid,
+                    request=dict(req) if isinstance(req, dict) else {},
+                    created_at=float(created_at)
+                    if isinstance(created_at, (int, float))
+                    else 0.0,
+                )
+            elif kind == "decided":
+                ticket = restored.get(tid)
+                status = ev.get("status")
+                if ticket is None or status not in ("approved", "denied"):
+                    continue
+                ticket.status = status
+                ticket.operator = str(ev.get("operator") or "unknown")
+                ticket.reason = str(ev.get("reason") or "")
+                decided_at = ev.get("decided_at")
+                ticket.decided_at = float(decided_at) if isinstance(decided_at, (int, float)) else None
+        with self._lock:
+            self._tickets = restored
+        return len(restored)
 
     def query(
         self, *, status: str | None = None, limit: int | None = None, offset: int = 0
