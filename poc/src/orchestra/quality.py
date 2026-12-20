@@ -166,6 +166,8 @@ def score(rows: list[dict[str, str]]) -> dict[str, Any]:
     by_conf: dict[str, dict[str, int]] = {}
     conf_sums: dict[str, float] = {}  # 每个桶的置信度之和，算 ECE 用实际均值而不是桶中点
     by_shard: dict[str, dict[str, int]] = {}
+    brier_sum = 0.0  # Brier 分数：mean((置信度 - 实际对错)^2)，对高置信度错误惩罚更重
+    brier_n = 0
 
     for row in rows:
         label = parse_label(row.get("label"))
@@ -186,6 +188,8 @@ def score(rows: list[dict[str, str]]) -> dict[str, Any]:
         b["correct"] += is_ok
         if conf_value is not None:
             conf_sums[bucket] = conf_sums.get(bucket, 0.0) + conf_value
+            brier_sum += (conf_value - is_ok) ** 2
+            brier_n += 1
         s = by_shard.setdefault(row.get("shard") or "?", {"labeled": 0, "correct": 0})
         s["labeled"] += 1
         s["correct"] += is_ok
@@ -201,6 +205,7 @@ def score(rows: list[dict[str, str]]) -> dict[str, Any]:
         ece_num += v["labeled"] * abs(acc - mean_conf)
         ece_n += v["labeled"]
     ece = round(ece_num / ece_n, 4) if ece_n else None
+    brier = round(brier_sum / brier_n, 4) if brier_n else None
 
     def _rate(d: dict[str, int]) -> float:
         return d["correct"] / d["labeled"] if d["labeled"] else 0.0
@@ -213,6 +218,7 @@ def score(rows: list[dict[str, str]]) -> dict[str, Any]:
         "accuracy": correct / labeled if labeled else None,
         "accuracy_ci95": wilson_interval(correct, labeled),
         "ece": ece,
+        "brier": brier,
         "by_confidence": {
             k: {**v, "accuracy": round(_rate(v), 4)} for k, v in sorted(by_conf.items())
         },
@@ -243,6 +249,9 @@ def render_report(metrics: dict[str, Any]) -> str:
     ece = metrics.get("ece")
     if ece is not None:
         lines.append(f"置信度校准 ECE {ece:.0%}（0 最好；越大说明置信度越不可信）")
+    brier = metrics.get("brier")
+    if brier is not None:
+        lines.append(f"Brier 分数 {brier:.3f}（0 最好；0.25 相当于瞎猜；高置信度出错惩罚更重）")
     lines.append("按置信度分桶（校准：置信度 0.9 的桶里实际对不对）:")
     for bucket, v in metrics["by_confidence"].items():
         lines.append(f"  {bucket:<8} n={v['labeled']:<3} correct={v['correct']:<3} {v['accuracy']:.0%}")
