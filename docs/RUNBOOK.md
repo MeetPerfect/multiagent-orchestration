@@ -1,7 +1,7 @@
 # Estuary · 值班运维手册（Runbook）
 
 > 适用于 `poc/` 下的代码。命令默认在 **`poc/` 目录**下执行（`PYTHONPATH=src python3 …`）。
-> 所有命令都在本仓库 511 个用例对应的 main 上验证过，可直接复制。
+> 所有命令都在本仓库 517 个用例对应的 main 上验证过，可直接复制。
 
 ## 0. 一键体检
 
@@ -86,7 +86,7 @@ q.close()
 - `redrive` 会把死信置回 `ready`、`attempts` 归零、`visible_at=0`，**headers（含 traceparent）不变**，
   重放后的重试仍挂在同一条链路上。
 - 输出为一行 JSON：`{"action": "redrive-dead", "topic": "scan", "count": n}`。
-- 长任务防重投：`q.extend_visibility(msg.id, 30.0, expected_attempts=msg.attempts)` 续租（返回 False = 消息已不是你的：被 ack 或已被重投）；worker 侧没人自动续租，需要长耗时处理时自己按 1/3 可见期调用。
+- 长任务防重投：`orchestra.worker --visibility-s 30` 会在处理期间起 `VisibilityHeartbeat` 后台按 1/3 可见期自动续租（返回 False = 消息已不是你的，自动停手）；手工场景也可直接 `q.extend_visibility(msg.id, 30.0, expected_attempts=msg.attempts)`。
 
 ## 5. 审批台与审计
 
