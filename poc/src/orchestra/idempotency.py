@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Protocol
@@ -39,7 +40,9 @@ class SqliteResultStore:
     def __init__(self, path: str | Path = ":memory:", ttl_s: float | None = None) -> None:
         if ttl_s is not None and ttl_s <= 0:
             raise ValueError("ttl_s 必须为正数或 None")
-        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        # 单连接放开 check_same_thread 后必须自己互斥：并发 get 同一过期 key 不能各删一次
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(path), check_same_thread=False, timeout=30)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
@@ -47,32 +50,35 @@ class SqliteResultStore:
         self.expired = 0
 
     def get(self, key: str) -> SubtaskResult | None:
-        row = self._conn.execute(
-            "SELECT payload, created_at FROM subtask_result WHERE key = ?", (key,)
-        ).fetchone()
-        if row is None:
-            return None
-        payload, created_at = row
-        if self.ttl_s is not None and time.time() - created_at > self.ttl_s:
-            # 过期即删：留着只会在下次写入前被反复判过期，白扫一遍
-            self._conn.execute("DELETE FROM subtask_result WHERE key = ?", (key,))
-            self._conn.commit()
-            self.expired += 1
-            return None
-        result = SubtaskResult.from_dict(json.loads(payload))
-        result.from_cache = True
-        return result
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload, created_at FROM subtask_result WHERE key = ?", (key,)
+            ).fetchone()
+            if row is None:
+                return None
+            payload, created_at = row
+            if self.ttl_s is not None and time.time() - created_at > self.ttl_s:
+                # 过期即删：留着只会在下次写入前被反复判过期，白扫一遍
+                self._conn.execute("DELETE FROM subtask_result WHERE key = ?", (key,))
+                self._conn.commit()
+                self.expired += 1
+                return None
+            result = SubtaskResult.from_dict(json.loads(payload))
+            result.from_cache = True
+            return result
 
     def put(self, key: str, result: SubtaskResult) -> None:
         payload = json.dumps(result.to_dict(), ensure_ascii=False)
-        self._conn.execute(
-            "INSERT OR REPLACE INTO subtask_result(key, payload, created_at) VALUES (?, ?, ?)",
-            (key, payload, time.time()),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO subtask_result(key, payload, created_at) VALUES (?, ?, ?)",
+                (key, payload, time.time()),
+            )
+            self._conn.commit()
 
     def count(self) -> int:
-        return self._conn.execute("SELECT COUNT(*) FROM subtask_result").fetchone()[0]
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM subtask_result").fetchone()[0])
 
     def purge_expired(self, now: float | None = None) -> int:
         """批量清掉过期条目，返回删除条数。
@@ -84,14 +90,18 @@ class SqliteResultStore:
         if self.ttl_s is None:
             return 0
         cutoff = (time.time() if now is None else now) - self.ttl_s
-        cur = self._conn.execute("DELETE FROM subtask_result WHERE created_at < ?", (cutoff,))
-        self._conn.commit()
-        removed = max(0, cur.rowcount or 0)
-        self.expired += removed
-        return removed
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM subtask_result WHERE created_at < ?", (cutoff,)
+            )
+            self._conn.commit()
+            removed = max(0, cur.rowcount or 0)
+            self.expired += removed
+            return removed
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
 
 class NullResultStore:
