@@ -31,6 +31,11 @@ class TestPackaging(unittest.TestCase):
             "https://github.com/MeetPerfect/multiagent-orchestration",
         )
 
+    def test_classifiers_cover_ci_python_matrix(self):
+        classifiers = PYPROJECT["project"]["classifiers"]
+        for ver in ("3.11", "3.12", "3.13", "3.14"):
+            self.assertIn(f"Programming Language :: Python :: {ver}", classifiers)
+
     def test_readme_path_exists(self):
         readme = PYPROJECT["project"]["readme"]
         self.assertTrue((ROOT / readme).is_file(), readme)
