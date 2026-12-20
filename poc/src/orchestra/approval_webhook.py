@@ -12,6 +12,10 @@ IM 机器人、邮件网关、审批系统（飞书/钉钉/自建）共同的最
 **成败判定只有一条：拿到明确的 ``approved: true`` 才算批准。**
 HTTP 非 200、超时、返回体看不懂、字段缺失，全部按"没有批准"处理——
 这类通道的默认状态必须是拒绝，否则一次审批服务故障就会变成所有高危操作放行。
+
+poll 模式轮询工单时，网关偶发的 429/5xx 不等于拒绝——按 ``poll_max_errors`` 有限次重试
+（间隔 ``poll_interval_s``），成功一次即清零计数；次数耗尽或其他 4xx 仍然 fail-closed。
+建单 POST 不重试（非幂等，重发可能建出两张单）。
 """
 
 from __future__ import annotations
@@ -25,6 +29,9 @@ from typing import Any
 from .approval import ApprovalRequest, Decision
 
 VALID_MODES = ("blocking", "poll")
+
+# 轮询工单时可重试的网关错误：限流与临时性服务端错误；401/403/404 等直接 fail-closed
+POLL_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 
 
 def _parse_decision(data: Any, *, source: str) -> Decision:
@@ -67,15 +74,19 @@ class WebhookApprovalGate:
         token: str | None = None,
         timeout_s: float = 10.0,
         poll_interval_s: float = 0.5,
+        poll_max_errors: int = 3,
         transport: Any = None,
     ) -> None:
         if mode not in VALID_MODES:
             raise ValueError(f"mode 只能是 {VALID_MODES}，收到 {mode!r}")
+        if poll_max_errors < 0:
+            raise ValueError("poll_max_errors 不能为负数")
         self.url = url.rstrip("/")
         self.mode = mode
         self.token = token
         self.timeout_s = timeout_s
         self.poll_interval_s = poll_interval_s
+        self.poll_max_errors = poll_max_errors
         self._transport = transport or self._urllib_request
 
     # -- 传输层 ---------------------------------------------------------
@@ -141,10 +152,17 @@ class WebhookApprovalGate:
             return Decision(False, "审批网关未返回 ticket_id", "fail-closed")
 
         ticket_url = f"{self.url}/{ticket_id}"
+        consecutive_errors = 0
         while True:
             status, data = await asyncio.to_thread(self._call, "GET", ticket_url)
             if status < 200 or status >= 300:
+                # 网关偶发限流/抖动：有限次重试，不把"这次没查成"当成"拒绝"
+                if status in POLL_RETRYABLE_STATUS and consecutive_errors < self.poll_max_errors:
+                    consecutive_errors += 1
+                    await asyncio.sleep(self.poll_interval_s)
+                    continue
                 return Decision(False, f"查询工单失败: HTTP {status}", "fail-closed")
+            consecutive_errors = 0
             if not isinstance(data, dict):
                 return Decision(False, "工单查询响应不是 JSON 对象", "fail-closed")
 
