@@ -282,10 +282,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--export", default="", help="导出标注表到 CSV")
     parser.add_argument("--score", default="", help="读回已标注 CSV 算准确率")
     parser.add_argument("--json-out", default="", help="配合 --score：把评分指标写成 JSON（自动建父目录）")
+    parser.add_argument("--max-ece", type=float, default=None, help="配合 --score：ECE 超过该值退出码 1（[0,1]）")
+    parser.add_argument("--max-mce", type=float, default=None, help="配合 --score：MCE 超过该值退出码 1（[0,1]）")
     args = parser.parse_args(argv)
 
     if args.json_out and not args.score:
         parser.error("--json-out 需要配合 --score 使用")
+    if (args.max_ece is not None or args.max_mce is not None) and not args.score:
+        parser.error("--max-ece / --max-mce 需要配合 --score 使用")
+    for name, value in (("--max-ece", args.max_ece), ("--max-mce", args.max_mce)):
+        if value is not None and not 0.0 <= value <= 1.0:
+            parser.error(f"{name} 必须在 [0, 1] 内")
     if args.score:
         rows = load_sheet(args.score)
         metrics = score(rows)
@@ -294,6 +301,15 @@ def main(argv: list[str] | None = None) -> int:
             out = Path(args.json_out)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        failures: list[str] = []
+        ece, mce = metrics.get("ece"), metrics.get("mce")
+        if args.max_ece is not None and ece is not None and ece > args.max_ece:
+            failures.append(f"ECE {ece:.4f} > {args.max_ece}")
+        if args.max_mce is not None and mce is not None and mce > args.max_mce:
+            failures.append(f"MCE {mce:.4f} > {args.max_mce}")
+        if failures:
+            print("校准门禁未通过：" + "；".join(failures), file=sys.stderr)
+            return 1
         return 0
 
     findings = load_report(args.report) if args.report else load_recordings(args.recordings)
