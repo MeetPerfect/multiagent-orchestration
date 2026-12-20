@@ -86,6 +86,26 @@ class VisibilityHeartbeat:
                 return
 
 
+MAX_RETRY_BACKOFF_S = 300.0
+
+
+def retry_delay(attempt: int, base_s: float, *, max_s: float = MAX_RETRY_BACKOFF_S) -> float:
+    """失败重投前的退避秒数：``base_s * 2 ** (attempt - 1)``，封顶 ``max_s``。
+
+    ``attempt`` 是刚失败那次投递的 attempts（>=1）；``base_s == 0`` 表示不等待；
+    ``attempt < 1``、``base_s < 0``、``max_s <= 0`` 抛 ``ValueError``。
+    """
+    if attempt < 1:
+        raise ValueError("attempt 必须 >= 1")
+    if base_s < 0:
+        raise ValueError("base_s 不能为负数")
+    if max_s <= 0:
+        raise ValueError("max_s 必须大于 0")
+    if base_s == 0:
+        return 0.0
+    return float(min(max_s, base_s * (2 ** (attempt - 1))))
+
+
 def handle(msg, *, role: str, step: str, spans_path: Path, queue=None, result_topic: str | None = None) -> dict[str, Any]:
     attrs: dict[str, Any] = {"agent_role": role, "task_id": msg.payload.get("task_id"), "pid": os.getpid()}
     try:
@@ -161,9 +181,17 @@ def main() -> None:
     ap.add_argument(
         "--visibility-s", type=float, default=30.0, help="消息可见性超时秒数；处理中按 1/3 周期续租"
     )
+    ap.add_argument(
+        "--retry-backoff-s",
+        type=float,
+        default=0.0,
+        help="失败重投的指数退避基数秒数（第 n 次失败等 base*2^(n-1)，封顶 300s；0 表示立即重投）",
+    )
     args = ap.parse_args()
     if args.visibility_s <= 0:
         ap.error("--visibility-s 必须为正数")
+    if args.retry_backoff_s < 0:
+        ap.error("--retry-backoff-s 不能为负数")
 
     q = SQLiteQueue(args.queue)
     if args.redrive_dead:
@@ -191,9 +219,15 @@ def main() -> None:
         finally:
             hb.stop()
         if result["error"] and msg.attempts < args.max_attempts:
-            # 重投：头部不动，父 span 才能串上
-            q.nack(msg.id, requeue=True)
-            print(json.dumps({"msg": msg.id, "action": "requeue", **result}, ensure_ascii=False))
+            # 重投：头部不动，父 span 才能串上；退避基数 > 0 时按 attempts 指数延迟可见
+            delay = retry_delay(msg.attempts, args.retry_backoff_s)
+            q.nack(msg.id, requeue=True, delay_s=delay)
+            print(
+                json.dumps(
+                    {"msg": msg.id, "action": "requeue", "delay_s": delay, **result},
+                    ensure_ascii=False,
+                )
+            )
             continue
         if result["error"]:
             q.nack(msg.id, requeue=False)
