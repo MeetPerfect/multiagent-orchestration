@@ -109,6 +109,26 @@ class SQLiteQueue:
             attempts=int(attempts) + 1,
         )
 
+    def extend_visibility(
+        self, msg_id: int, visibility_s: float = 30.0, *, expected_attempts: int | None = None
+    ) -> bool:
+        """给在途消息续租：把可见时间推到 now + visibility_s，长任务免于被重投。
+
+        只有 ``state='inflight'`` 且（若给了 ``expected_attempts``）``attempts`` 匹配时才续租；
+        消息已 ack / 已过期被重投给别的 worker（attempts 变了）都返回 False 不生效。
+        ``visibility_s <= 0`` 抛 ``ValueError``。
+        """
+        if visibility_s <= 0:
+            raise ValueError("visibility_s 必须大于 0")
+        sql = "UPDATE messages SET visible_at=? WHERE id=? AND state='inflight'"
+        args: tuple[Any, ...] = (time.time() + visibility_s, msg_id)
+        if expected_attempts is not None:
+            sql += " AND attempts=?"
+            args = (*args, expected_attempts)
+        cur = self._conn.execute(sql, args)
+        self._conn.commit()
+        return cur.rowcount > 0
+
     def ack(self, msg_id: int) -> None:
         self._conn.execute("DELETE FROM messages WHERE id=?", (msg_id,))
         self._conn.commit()
