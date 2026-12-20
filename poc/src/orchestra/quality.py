@@ -281,11 +281,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--export", default="", help="导出标注表到 CSV")
     parser.add_argument("--score", default="", help="读回已标注 CSV 算准确率")
+    parser.add_argument("--json-out", default="", help="配合 --score：把评分指标写成 JSON（自动建父目录）")
     args = parser.parse_args(argv)
 
+    if args.json_out and not args.score:
+        parser.error("--json-out 需要配合 --score 使用")
     if args.score:
         rows = load_sheet(args.score)
-        print(render_report(score(rows)))
+        metrics = score(rows)
+        print(render_report(metrics))
+        if args.json_out:
+            out = Path(args.json_out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return 0
 
     findings = load_report(args.report) if args.report else load_recordings(args.recordings)
