@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-548 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+554 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -20,7 +20,7 @@ PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表�
 PYTHONPATH=src python3 -m orchestra.replay --json-out out.json  # 机器可读结果：ok/baseline_found/problems/variants
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 548 个用例
+python3 -m unittest discover -s tests -v                 # 554 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -241,7 +241,7 @@ PYTHONPATH=src python3 -m orchestra.quality --score sheet.csv            # 填�
 - 标注表列：`finding_id,shard,key,value,confidence,label,note`；`label` 空着不算进分母
 - 输出：总体准确率 + 按置信度桶（90-100% / 80-89% …）与按 shard 的分组，方便看
   "高置信度是不是真的更准"——如果 90%+ 那条也不准，置信度就是摆设
-- 不确定度与校准：`score()` 额外返回 `accuracy_ci95`（Wilson 95% 置信区间，`wilson_interval(correct, total)`；小样本 10 条里 8 对不会吹成"80% 准"，而是约 49%–94%）与 `ece`（期望校准误差 = 按桶加权 |桶内准确率 − 桶内平均置信度|，0 最好，越大说明置信度越不可信）；`render_report` 一并打印；另有 `brier`（Brier 分数 = 置信度与实际对错平方误差均值，0 最好、0.25 相当于瞎猜、高置信度出错惩罚更重；非法置信度不参与，全部非法时为 None，报告里不出该行）与 `mce`（最大校准误差 = 各桶 |桶内准确率 − 桶内平均置信度| 的最大值，最差桶不被样本多的好桶稀释，同样仅统计合法置信度行，无可用行为 None，报告里不出该行）
+- 不确定度与校准：`score()` 额外返回 `accuracy_ci95`（Wilson 95% 置信区间，`wilson_interval(correct, total)`；小样本 10 条里 8 对不会吹成"80% 准"，而是约 49%–94%）与 `ece`（期望校准误差 = 按桶加权 |桶内准确率 − 桶内平均置信度|，0 最好，越大说明置信度越不可信）；`render_report` 一并打印；`--score` 可搭配 `--json-out PATH` 把同一份 metrics 写成 JSON（自动建父目录、UTF-8 带尾部换行，`accuracy_ci95` 序列化为数组；单独给 `--json-out` 不给 `--score` 报参数错退出码 2）；另有 `brier`（Brier 分数 = 置信度与实际对错平方误差均值，0 最好、0.25 相当于瞎猜、高置信度出错惩罚更重；非法置信度不参与，全部非法时为 None，报告里不出该行）与 `mce`（最大校准误差 = 各桶 |桶内准确率 − 桶内平均置信度| 的最大值，最差桶不被样本多的好桶稀释，同样仅统计合法置信度行，无可用行为 None，报告里不出该行）
 - `parse_label` 接受 `correct/1/true/y/yes/对` 与 `wrong/0/false/n/no/错`，大小写不敏感
 
 ## 看板指标
@@ -321,7 +321,7 @@ src/orchestra/
   credentials.py   按任务签发凭证：scope / 有效期 / task_id 三重校验
   quota.py         并发配额：租户在途上限、子任务数上限，超限拒绝而非排队
   ledger.py        租户×天 token 账本（SQLite 落盘），入口检查 + 预占-结算 + 实际记账
-  quality.py       findings 质量抽检：确定性抽样、标注表导出、准确率 + Wilson 95% CI + ECE/MCE 校准 + Brier 分数
+  quality.py       findings 质量抽检：确定性抽样、标注表导出、准确率 + Wilson 95% CI + ECE/MCE 校准 + Brier 分数；--json-out 导出评分 JSON
   mq.py            SQLite 队列：at-least-once、可见性超时、在途续租（extend_visibility）、死信（含 redrive/purge_dead），消息头随消息落盘；公开方法内部 RLock 线程安全（consume 回收+选取+标记原子）
   worker.py        独立进程消费者，从消息头续上 trace，结果回传同样带头；--redrive-dead / --purge-dead 运维死信；--visibility-s + VisibilityHeartbeat 处理期间后台续租；--retry-backoff-s 失败重投指数退避；--redrive-delay-s 死信延迟重放
   dispatch.py      MQDispatcher：投递子任务并回收结果，语义对齐 Orchestrator.run
@@ -333,7 +333,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             548 个用例，覆盖下面判据
+tests/             554 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py
