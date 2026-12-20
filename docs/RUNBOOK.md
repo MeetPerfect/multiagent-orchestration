@@ -1,13 +1,15 @@
 # Estuary · 值班运维手册（Runbook）
 
 > 适用于 `poc/` 下的代码。命令默认在 **`poc/` 目录**下执行（`PYTHONPATH=src python3 …`）。
-> 所有命令都在本仓库 479 个用例对应的 main 上验证过，可直接复制。
+> 所有命令都在本仓库 483 个用例对应的 main 上验证过，可直接复制。
 
 ## 0. 一键体检
 
+仓库根目录：`make check`（= lint + test + replay，与 CI 同口径；没装 ruff 先 `make install`）。
+
 ```bash
 cd poc
-PYTHONPATH=src python3 -m unittest discover -s tests        # 全量单测（当前 413 例）
+PYTHONPATH=src python3 -m unittest discover -s tests        # 全量单测
 PYTHONPATH=src python3 -m orchestra.replay                 # 回归回放，回退直接退出码 1
 PYTHONPATH=src python3 -m orchestra.cli --runs 1 --prometheus   # 端到端 + Prometheus 文本
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3 --work-s 0.1   # 跨进程 traceparent 验收
