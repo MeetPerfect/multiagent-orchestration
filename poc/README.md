@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-454 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+462 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -19,7 +19,7 @@ PYTHONPATH=src python3 -m orchestra.replay               # 回放 fixtures，与
 PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表现为新基线
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 454 个用例
+python3 -m unittest discover -s tests -v                 # 462 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -122,7 +122,9 @@ Orchestrator(agents, store, config, gate=RecordingGate(your_gate))
 **真实入口（HTTP）**：`approval_webhook.py` 的 `WebhookApprovalGate(url)` 把审批请求发到
 外部系统（IM 机器人 / 审批单回调），`mode="blocking"` 直接 POST 等结论、`mode="poll"` 先
 POST 建单再 GET 轮询状态——两种模式都只认 `approved is True` 的布尔，缺字段 / 字符串
-`"true"` / 非 2xx / 非 JSON / 未知状态一律 **fail-closed** 当拒绝。仓库自带一个可运行的
+`"true"` / 非 2xx / 非 JSON / 未知状态一律 **fail-closed** 当拒绝。poll 模式轮询工单时网关偶发的
+429/5xx 不算拒绝：按 `poll_max_errors`（默认 3）有限次重试、间隔 `poll_interval_s`，成功一次清零计数；
+次数耗尽或其他 4xx 仍 fail-closed；建单 POST 不重试（非幂等，重发会建出两张单）。仓库自带一个可运行的
 审批台 `approval_desk.py`（`ApprovalDeskServer`，带浏览器页面，批准/拒绝按钮走 JSON API）：
 
 ```bash
@@ -321,7 +323,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             454 个用例，覆盖下面判据
+tests/             462 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py
