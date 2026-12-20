@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
+from pathlib import Path
+from typing import Any
 
 from .agents import AgentOutput, FakeAgent
 from .approval import AutoApprove, Decision, DenyAll, RecordingGate
@@ -321,6 +324,27 @@ def print_table(metrics: SuiteMetrics) -> None:
         )
 
 
+def _json_summary(
+    results: dict[str, SuiteMetrics],
+    *,
+    problems: list[str],
+    baseline_found: bool,
+) -> dict[str, Any]:
+    """机器可读的回放结果（--json-out）：各变体逐 case 指标 + 回退判定。"""
+    return {
+        "ok": not problems,
+        "baseline_found": baseline_found,
+        "problems": problems,
+        "variants": {name: m.to_dict() for name, m in results.items()},
+    }
+
+
+def _write_json(path: str, summary: dict[str, Any]) -> None:
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser(description="回归回放")
     parser.add_argument("--fixtures", default="fixtures/regression.jsonl")
@@ -328,6 +352,7 @@ async def main() -> int:
     parser.add_argument("--variant", choices=["fanout", "single", "both"], default="both")
     parser.add_argument("--update-baseline", action="store_true")
     parser.add_argument("--verbose", action="store_true", help="打印未达标用例的原因")
+    parser.add_argument("--json-out", default="", help="把回放结果写成 JSON（机器可读）到该路径")
     args = parser.parse_args()
 
     cases = load_cases(args.fixtures)
@@ -358,15 +383,33 @@ async def main() -> int:
     current = results["fanout"]
     if args.update_baseline:
         save_baseline(args.baseline, current)
+        if args.json_out:
+            _write_json(
+                args.json_out,
+                _json_summary(results, problems=[], baseline_found=True),
+            )
+            print(f"结果已写入: {args.json_out}")
         print(f"\n基线已更新: {args.baseline}")
         return 0
 
     base = load_baseline(args.baseline)
     if base is None:
+        if args.json_out:
+            _write_json(
+                args.json_out,
+                _json_summary(results, problems=[], baseline_found=False),
+            )
+            print(f"结果已写入: {args.json_out}")
         print(f"\n未找到基线 {args.baseline}，先跑 --update-baseline")
         return 0
 
     problems = compare(current, base)
+    if args.json_out:
+        _write_json(
+            args.json_out,
+            _json_summary(results, problems=problems, baseline_found=True),
+        )
+        print(f"结果已写入: {args.json_out}")
     if problems:
         print("\n❌ 检测到回退：")
         for p in problems:
