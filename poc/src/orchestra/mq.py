@@ -6,12 +6,18 @@
 
 接口刻意做成 at-least-once：`consume` 取出不删，`ack` 才删；
 失败要 `nack(requeue=True)`，重投时必须原样带回头部——这是最容易漏的一点。
+
+线程安全：单个连接被 `check_same_thread=False` 放开后，多个线程（例如 worker 主线程
+与 `VisibilityHeartbeat` 续租线程）会并发读写同一连接。所有公开方法都在内部锁里执行，
+`consume` 的"过期回收 → 选一条 → 标记 inflight"也在同一把锁内完成，避免两个消费者
+同时取到同一条消息。
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -33,9 +39,10 @@ class Message:
 
 
 class SQLiteQueue:
-    """单文件队列，够用来做跨进程测试与本地压测。"""
+    """单文件队列，够用来做跨进程测试与本地压测；公开方法线程安全（内部一把 RLock）。"""
 
     def __init__(self, path: str = ":memory:") -> None:
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute(
@@ -55,7 +62,8 @@ class SQLiteQueue:
         self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     # ------------------------------------------------------------------
     def publish(
@@ -66,48 +74,54 @@ class SQLiteQueue:
         *,
         delay_s: float = 0.0,
     ) -> int:
-        cur = self._conn.execute(
-            "INSERT INTO messages (topic, payload, headers, state, visible_at, created_at)"
-            " VALUES (?, ?, ?, 'ready', ?, ?)",
-            (
-                topic,
-                json.dumps(payload, ensure_ascii=False),
-                json.dumps(headers or {}, ensure_ascii=False),
-                time.time() + max(0.0, delay_s),
-                time.time(),
-            ),
-        )
-        self._conn.commit()
-        return int(cur.lastrowid)
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO messages (topic, payload, headers, state, visible_at, created_at)"
+                " VALUES (?, ?, ?, 'ready', ?, ?)",
+                (
+                    topic,
+                    json.dumps(payload, ensure_ascii=False),
+                    json.dumps(headers or {}, ensure_ascii=False),
+                    time.time() + max(0.0, delay_s),
+                    time.time(),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
 
     def consume(self, topic: str, *, visibility_s: float = 30.0) -> Message | None:
-        """取一条并置为 inflight；到期未 ack 会被重新投递（at-least-once）。"""
-        now = time.time()
-        self._conn.execute(
-            "UPDATE messages SET state='ready' WHERE state='inflight' AND visible_at < ?",
-            (now,),
-        )
-        row = self._conn.execute(
-            "SELECT id, payload, headers, attempts FROM messages"
-            " WHERE topic=? AND state='ready' AND visible_at <= ? ORDER BY id LIMIT 1",
-            (topic, now),
-        ).fetchone()
-        if row is None:
+        """取一条并置为 inflight；到期未 ack 会被重新投递（at-least-once）。
+
+        整段在锁内完成：回收过期 → 选最老的一条 ready → 标 inflight，两个线程并发调用
+        不会拿到同一条消息。
+        """
+        with self._lock:
+            now = time.time()
+            self._conn.execute(
+                "UPDATE messages SET state='ready' WHERE state='inflight' AND visible_at < ?",
+                (now,),
+            )
+            row = self._conn.execute(
+                "SELECT id, payload, headers, attempts FROM messages"
+                " WHERE topic=? AND state='ready' AND visible_at <= ? ORDER BY id LIMIT 1",
+                (topic, now),
+            ).fetchone()
+            if row is None:
+                self._conn.commit()
+                return None
+            msg_id, payload, headers, attempts = row
+            self._conn.execute(
+                "UPDATE messages SET state='inflight', attempts=attempts+1, visible_at=? WHERE id=?",
+                (now + visibility_s, msg_id),
+            )
             self._conn.commit()
-            return None
-        msg_id, payload, headers, attempts = row
-        self._conn.execute(
-            "UPDATE messages SET state='inflight', attempts=attempts+1, visible_at=? WHERE id=?",
-            (now + visibility_s, msg_id),
-        )
-        self._conn.commit()
-        return Message(
-            id=int(msg_id),
-            topic=topic,
-            payload=json.loads(payload),
-            headers=json.loads(headers or "{}"),
-            attempts=int(attempts) + 1,
-        )
+            return Message(
+                id=int(msg_id),
+                topic=topic,
+                payload=json.loads(payload),
+                headers=json.loads(headers or "{}"),
+                attempts=int(attempts) + 1,
+            )
 
     def extend_visibility(
         self, msg_id: int, visibility_s: float = 30.0, *, expected_attempts: int | None = None
@@ -120,80 +134,86 @@ class SQLiteQueue:
         """
         if visibility_s <= 0:
             raise ValueError("visibility_s 必须大于 0")
-        sql = "UPDATE messages SET visible_at=? WHERE id=? AND state='inflight'"
-        args: tuple[Any, ...] = (time.time() + visibility_s, msg_id)
-        if expected_attempts is not None:
-            sql += " AND attempts=?"
-            args = (*args, expected_attempts)
-        cur = self._conn.execute(sql, args)
-        self._conn.commit()
-        return cur.rowcount > 0
+        with self._lock:
+            sql = "UPDATE messages SET visible_at=? WHERE id=? AND state='inflight'"
+            args: tuple[Any, ...] = (time.time() + visibility_s, msg_id)
+            if expected_attempts is not None:
+                sql += " AND attempts=?"
+                args = (*args, expected_attempts)
+            cur = self._conn.execute(sql, args)
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def ack(self, msg_id: int) -> None:
-        self._conn.execute("DELETE FROM messages WHERE id=?", (msg_id,))
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute("DELETE FROM messages WHERE id=?", (msg_id,))
+            self._conn.commit()
 
     def nack(self, msg_id: int, *, requeue: bool = True, delay_s: float = 0.0) -> None:
-        if requeue:
-            self._conn.execute(
-                "UPDATE messages SET state='ready', visible_at=? WHERE id=?",
-                (time.time() + max(0.0, delay_s), msg_id),
-            )
-        else:
-            self._conn.execute(
-                "UPDATE messages SET state='dead' WHERE id=?", (msg_id,)
-            )
-        self._conn.commit()
+        with self._lock:
+            if requeue:
+                self._conn.execute(
+                    "UPDATE messages SET state='ready', visible_at=? WHERE id=?",
+                    (time.time() + max(0.0, delay_s), msg_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE messages SET state='dead' WHERE id=?", (msg_id,)
+                )
+            self._conn.commit()
 
     def stats(self, topic: str | None = None) -> dict[str, int]:
-        sql = "SELECT state, COUNT(*) FROM messages"
-        args: tuple[Any, ...] = ()
-        if topic:
-            sql += " WHERE topic=?"
-            args = (topic,)
-        rows = self._conn.execute(sql + " GROUP BY state", args).fetchall()
-        return {state: int(n) for state, n in rows}
+        with self._lock:
+            sql = "SELECT state, COUNT(*) FROM messages"
+            args: tuple[Any, ...] = ()
+            if topic:
+                sql += " WHERE topic=?"
+                args = (topic,)
+            rows = self._conn.execute(sql + " GROUP BY state", args).fetchall()
+            return {state: int(n) for state, n in rows}
 
     def dead_letters(self, topic: str | None = None) -> list[Message]:
-        sql = "SELECT id, topic, payload, headers, attempts FROM messages WHERE state='dead'"
-        args: tuple[Any, ...] = ()
-        if topic:
-            sql += " AND topic=?"
-            args = (topic,)
-        rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
-        return [
-            Message(
-                id=int(r[0]),
-                topic=r[1],
-                payload=json.loads(r[2]),
-                headers=json.loads(r[3] or "{}"),
-                attempts=int(r[4]),
-            )
-            for r in rows
-        ]
-
+        with self._lock:
+            sql = "SELECT id, topic, payload, headers, attempts FROM messages WHERE state='dead'"
+            args: tuple[Any, ...] = ()
+            if topic:
+                sql += " AND topic=?"
+                args = (topic,)
+            rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
+            return [
+                Message(
+                    id=int(r[0]),
+                    topic=r[1],
+                    payload=json.loads(r[2]),
+                    headers=json.loads(r[3] or "{}"),
+                    attempts=int(r[4]),
+                )
+                for r in rows
+            ]
 
     def redrive(self, topic: str | None = None) -> int:
         """把死信（state='dead'）重放回 ready：attempts 归零、立即可见；返回重放条数。
 
         header 原样保留（含 traceparent），重放后的重试仍挂在同一条链路上。
         """
-        sql = "UPDATE messages SET state='ready', visible_at=0, attempts=0 WHERE state='dead'"
-        args: tuple[Any, ...] = ()
-        if topic:
-            sql += " AND topic=?"
-            args = (topic,)
-        cur = self._conn.execute(sql, args)
-        self._conn.commit()
-        return int(cur.rowcount)
+        with self._lock:
+            sql = "UPDATE messages SET state='ready', visible_at=0, attempts=0 WHERE state='dead'"
+            args: tuple[Any, ...] = ()
+            if topic:
+                sql += " AND topic=?"
+                args = (topic,)
+            cur = self._conn.execute(sql, args)
+            self._conn.commit()
+            return int(cur.rowcount)
 
     def purge_dead(self, topic: str | None = None) -> int:
         """物理删除死信，返回删除条数。"""
-        sql = "DELETE FROM messages WHERE state='dead'"
-        args: tuple[Any, ...] = ()
-        if topic:
-            sql += " AND topic=?"
-            args = (topic,)
-        cur = self._conn.execute(sql, args)
-        self._conn.commit()
-        return int(cur.rowcount)
+        with self._lock:
+            sql = "DELETE FROM messages WHERE state='dead'"
+            args: tuple[Any, ...] = ()
+            if topic:
+                sql += " AND topic=?"
+                args = (topic,)
+            cur = self._conn.execute(sql, args)
+            self._conn.commit()
+            return int(cur.rowcount)
