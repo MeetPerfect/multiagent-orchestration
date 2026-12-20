@@ -194,17 +194,22 @@ def score(rows: list[dict[str, str]]) -> dict[str, Any]:
         s["labeled"] += 1
         s["correct"] += is_ok
 
-    # 期望校准误差 ECE：按桶加权 |桶内准确率 - 桶内平均置信度|（无置信度值的行不参与）
+    # 期望校准误差 ECE：按桶加权 |桶内准确率 - 桶内平均置信度|（无置信度值的行不参与）；
+    # 最大校准误差 MCE：各桶 |准确率 - 平均置信度| 的最大值（最差桶，不被样本多的好桶稀释）
     ece_num = 0.0
     ece_n = 0
+    gaps: list[float] = []
     for bucket, v in by_conf.items():
         if bucket == "?" or v["labeled"] == 0:
             continue
         mean_conf = conf_sums.get(bucket, 0.0) / v["labeled"]
         acc = v["correct"] / v["labeled"]
-        ece_num += v["labeled"] * abs(acc - mean_conf)
+        gap = abs(acc - mean_conf)
+        gaps.append(gap)
+        ece_num += v["labeled"] * gap
         ece_n += v["labeled"]
     ece = round(ece_num / ece_n, 4) if ece_n else None
+    mce = round(max(gaps), 4) if gaps else None
     brier = round(brier_sum / brier_n, 4) if brier_n else None
 
     def _rate(d: dict[str, int]) -> float:
@@ -218,6 +223,7 @@ def score(rows: list[dict[str, str]]) -> dict[str, Any]:
         "accuracy": correct / labeled if labeled else None,
         "accuracy_ci95": wilson_interval(correct, labeled),
         "ece": ece,
+        "mce": mce,
         "brier": brier,
         "by_confidence": {
             k: {**v, "accuracy": round(_rate(v), 4)} for k, v in sorted(by_conf.items())
@@ -249,6 +255,9 @@ def render_report(metrics: dict[str, Any]) -> str:
     ece = metrics.get("ece")
     if ece is not None:
         lines.append(f"置信度校准 ECE {ece:.0%}（0 最好；越大说明置信度越不可信）")
+    mce = metrics.get("mce")
+    if mce is not None:
+        lines.append(f"最大校准误差 MCE {mce:.0%}（最差桶的 |准确率 - 平均置信度|，不被好桶稀释）")
     brier = metrics.get("brier")
     if brier is not None:
         lines.append(f"Brier 分数 {brier:.3f}（0 最好；0.25 相当于瞎猜；高置信度出错惩罚更重）")
