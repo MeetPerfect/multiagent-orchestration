@@ -317,7 +317,7 @@ _PAGE = """<!doctype html>
  .badge-ok {{ color:#16a34a; font-weight:600; }} .badge-no {{ color:#dc2626; font-weight:600; }}
 </style>
 <h1>审批台</h1>
-<div class="meta">待审批 {pending} 张 · 共 {total} 张</div>
+<div class="meta">待审批 {pending} 张 · 共 {total} 张 · 已批准 {approved} 张 · 已拒绝 {denied} 张</div>
 {body}
 <h2>最近已决</h2>
 {decided_body}
@@ -383,8 +383,14 @@ def _render_page(desk: ApprovalDesk) -> bytes:
                 "</div>"
             )
         decided_body = "\n".join(drows)
+    stats = desk.stats()
     page = _PAGE.format(
-        pending=len(pend), total=len(tickets), body=body, decided_body=decided_body
+        pending=len(pend),
+        total=len(tickets),
+        approved=stats["approved"],
+        denied=stats["denied"],
+        body=body,
+        decided_body=decided_body,
     )
     return page.encode("utf-8")
 

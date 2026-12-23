@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-569 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+572 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -20,7 +20,7 @@ PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表�
 PYTHONPATH=src python3 -m orchestra.replay --json-out out.json  # 机器可读结果：ok/baseline_found/problems/variants
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 569 个用例
+python3 -m unittest discover -s tests -v                 # 572 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -133,7 +133,7 @@ PYTHONPATH=src python3 examples/approval_demo.py --port 8765          # 打开 h
 PYTHONPATH=src python3 examples/approval_demo.py --auto --port 0      # 自动批准，验证链路
 ```
 
-审批台页面（`GET /`）待审批区下方有「最近已决」只读列表：最多 `RECENT_DECIDED_LIMIT = 10` 条，按 `decided_at` 新的在前，显示批准/拒绝徽标、操作人、原因，全部经 `html.escape` 转义（`operator`/`reason` 带标签也只当文本），无已决工单时显示占位文案；页面仍回
+审批台页面（`GET /`）头部计数行展示 `待审批 N 张 · 共 M 张 · 已批准 A 张 · 已拒绝 D 张`（后两项取自 `desk.stats()`，原 `待审批 x 张 · 共 y 张` 作为前缀保留）；待审批区下方有「最近已决」只读列表：最多 `RECENT_DECIDED_LIMIT = 10` 条，按 `decided_at` 新的在前，显示批准/拒绝徽标、操作人、原因，全部经 `html.escape` 转义（`operator`/`reason` 带标签也只当文本），无已决工单时显示占位文案；页面仍回
 `X-Content-Type-Options: nosniff` / `Referrer-Policy: no-referrer`；按钮的 `onclick` 里
 ticket id 经 HTML 属性转义（之前 JSON 引号直接嵌进双引号属性会把 `onclick` 截断，按钮点了没反应）。
 HTTP 加固：Bearer 校验用 `hmac.compare_digest` 常数时间比较（不因前缀匹配长度泄漏 token）；
@@ -334,7 +334,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             569 个用例，覆盖下面判据
+tests/             572 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py
