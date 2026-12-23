@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-562 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+569 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -20,7 +20,7 @@ PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表�
 PYTHONPATH=src python3 -m orchestra.replay --json-out out.json  # 机器可读结果：ok/baseline_found/problems/variants
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 562 个用例
+python3 -m unittest discover -s tests -v                 # 569 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -146,6 +146,7 @@ POST 请求体上限 `MAX_BODY_BYTES = 64KB`，超限回 413 并关连接（body
 保持 `pending`——宁可拒批也不留"批了却没痕迹"的记录。`approval_demo.py --audit <path>` 可直接试。。HTTP 侧新增 `GET /api/audit`（与其他 `/api/` 一样要 Bearer）返回 `{"events": [...]}`；审计文件损坏时回 500 `audit log corrupted` 而不是把坏数据当正常结果吐出去。
 审计查询支持过滤：`GET /api/audit?event=decided&ticket_id=xxx&limit=50`（`limit` 取最近 N 条，0 返回空、非整数/负数回 400；空参数按未传处理；未知 event 名返回空列表；`ApprovalDesk.audit_events(event=, ticket_id=, limit=)` 同参数，负数抛 `ValueError`）。
 工单列表 `GET /api/approvals?status=pending|approved|denied&limit=&offset=` 返回
+工单统计 `GET /api/stats`（与其他 `/api/` 一样要 Bearer，未授权 401）返回 `ApprovalDesk.stats()` 的 `{"total", "pending", "approved", "denied"}` 四个整数字段，三个状态键始终存在（没有工单时为 0），供看板/巡检直接抓取，不需要分页拉全表再自己数。
 `{"tickets": [...], "total", "limit", "offset"}`：新的在前（`created_at` 降序，`id` 兜底），`total` 是过滤后的总数、
 不受分页影响；`limit` 上限 500（超出夹到 500）；非法 `status` 或非整数/负数的 `limit`/`offset` 回 400；
 空参数（`?status=&limit=`）按未传处理。
@@ -333,7 +334,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             562 个用例，覆盖下面判据
+tests/             569 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py

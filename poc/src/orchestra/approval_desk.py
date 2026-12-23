@@ -189,6 +189,15 @@ class ApprovalDesk:
         with self._lock:
             return list(self._tickets.values())
 
+    def stats(self) -> dict[str, int]:
+        """按状态汇总工单数（供看板/巡检用）；三个状态键始终存在，没有工单时为 0。"""
+        with self._lock:
+            counts = {status: 0 for status in VALID_STATUSES}
+            for ticket in self._tickets.values():
+                if ticket.status in counts:
+                    counts[ticket.status] += 1
+            return {"total": len(self._tickets), **counts}
+
     def restore_from_audit(self) -> int:
         """按审计 JSONL 回放重建工单表（进程重启后恢复），返回恢复的工单数。
 
@@ -470,6 +479,14 @@ def make_handler(desk: ApprovalDesk, token: str | None = None):
                     self._send(500, {"error": "audit log corrupted", "detail": str(exc)[:200]})
                     return
                 self._send(200, {"events": events})
+                return
+
+            # /api/stats：各状态工单数
+            if parts == ["api", "stats"]:
+                if not self._authorized():
+                    self._send(401, {"error": "unauthorized"})
+                    return
+                self._send(200, desk.stats())
                 return
 
             # /api/approvals?status=&limit=&offset=
