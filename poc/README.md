@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-607 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+618 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -20,7 +20,7 @@ PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表�
 PYTHONPATH=src python3 -m orchestra.replay --json-out out.json  # 机器可读结果：ok/baseline_found/problems/variants
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 607 个用例
+python3 -m unittest discover -s tests -v                 # 618 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -175,7 +175,7 @@ report = await dispatcher.run("scan:repo", subtasks)   # 每条消息头带 trac
 - **失败重投指数退避**：`worker.retry_delay(attempt, base_s, *, max_s=300.0)` 返回 `base_s * 2**(attempt-1)` 封顶 `max_s`（`base_s=0` 立即重投；`attempt<1 / base_s<0 / max_s<=0` 抛 `ValueError`）；`orchestra.worker --retry-backoff-s`（默认 0，负数报参数错退出码 2）重投时走 `nack(..., delay_s=delay)`，输出行多带 `delay_s` 字段
 - **SIGTERM 软停止**：`worker.install_stop_handler(stop_event)` 把 SIGTERM 转成事件（不在 handler 里直接退出）；主循环在取下一轮消息前检查，先把手头这条 ack / requeue 完再停并输出 `{"action": "stopped", "handled": n}`，退出码 0，避免重启/缩容时留下「做完了没确认」的重复投递；非主线程/平台不支持时返回 False 退化为默认行为
 - **死信保留链路头**：进 dead 的消息照样带 traceparent，事后能对着 trace 查
-- **死信查看 / 重放 / 清理**：`SQLiteQueue.dead_letters(topic=None, *, limit=None, offset=0)` 按 id 升序分页返回死信（`limit=None` 不限、`0` 返回空；负 `limit`/`offset` 抛 `ValueError`）；`redrive(topic=None, *, delay_s=0.0) -> int` 把 dead 置回 ready（attempts 归零、headers 原样保留，重放后的重试仍挂在同一条 trace 下）；`delay_s > 0` 重放为延迟可见（`visible_at = now + delay_s`）用于错峰重放，负数按 0；`purge_dead(topic=None) -> int` 物理删除。CLI 入口 `worker --list-dead [--dead-limit N] [--dead-offset M]` / `--redrive-dead [--redrive-delay-s N]` / `--purge-dead`（`--dead-limit` 默认 50、0 表示不限，负数退出码 2；`--list-dead` 每条死信一行 `dead-letter` JSON 含 id/topic/attempts/traceparent/payload，末尾一行 `list-dead` 汇总 count/offset/limit）；`--list-dead` 是纯只读查看：列出后直接退出、不消费任何消息（不受 `--max` 影响），且不能与 `--redrive-dead` / `--purge-dead` 同用；`--redrive-dead` 与 `--purge-dead` 也互斥，冲突组合参数错退出码 2；`--stats` 只读打印当前 topic 的队列快照 `{"action":"stats","topic","ready","inflight","dead"}`（缺失状态补 0）后直接退出、不消费，且不能与 `--list-dead` / `--redrive-dead` / `--purge-dead` 同用（退出码 2）
+- **死信查看 / 重放 / 清理**：`SQLiteQueue.dead_letters(topic=None, *, limit=None, offset=0)` 按 id 升序分页返回死信（`limit=None` 不限、`0` 返回空；负 `limit`/`offset` 抛 `ValueError`）；`redrive(topic=None, *, delay_s=0.0) -> int` 把 dead 置回 ready（attempts 归零、headers 原样保留，重放后的重试仍挂在同一条 trace 下）；`delay_s > 0` 重放为延迟可见（`visible_at = now + delay_s`）用于错峰重放，负数按 0；`purge_dead(topic=None, *, ids=None) -> int` 物理删除（`ids` 给了就只删其中仍是死信的 id，`ids=[]` 空操作返回 0 不会退化成删全部，非正整数抛 `ValueError`，未知/非死信 id 静默忽略）。CLI 入口 `worker --list-dead [--dead-limit N] [--dead-offset M]` / `--redrive-dead [--redrive-delay-s N]` / `--purge-dead`（`--dead-limit` 默认 50、0 表示不限，负数退出码 2；`--list-dead` 每条死信一行 `dead-letter` JSON 含 id/topic/attempts/traceparent/payload，末尾一行 `list-dead` 汇总 count/offset/limit）；`--list-dead` 是纯只读查看：列出后直接退出、不消费任何消息（不受 `--max` 影响），且不能与 `--redrive-dead` / `--purge-dead` 同用；`--redrive-dead` 与 `--purge-dead` 也互斥，冲突组合参数错退出码 2；`--stats` 只读打印当前 topic 的队列快照 `{"action":"stats","topic","ready","inflight","dead"}`（缺失状态补 0）后直接退出、不消费，且不能与 `--list-dead` / `--redrive-dead` / `--purge-dead` 同用（退出码 2）；`--purge-dead-ids 3,4` 只删指定 id 的死信（逗号分隔正整数，格式非法或与 `--list-dead` / `--redrive-dead` / `--purge-dead` / `--stats` 同用退出码 2），输出 `{"action":"purge-dead","topic","count","ids"}`
 
 验收脚本：`PYTHONPATH=src python3 examples/mq_demo.py --tasks 3`，真起 3 个子进程，
 校验同一条 trace、父子关系、往返回调链，不满足退出码 1。
@@ -335,7 +335,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             607 个用例，覆盖下面判据
+tests/             618 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py
