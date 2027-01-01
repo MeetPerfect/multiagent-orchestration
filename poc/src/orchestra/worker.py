@@ -205,6 +205,7 @@ def main() -> None:
     ap.add_argument("--list-dead", action="store_true", help="只读查看死信（每条一行 JSON）后直接退出、不消费；不能与 --redrive-dead / --purge-dead 同用")
     ap.add_argument("--dead-limit", type=int, default=50, help="配合 --list-dead：最多列出多少条（默认 50，0 表示不限）")
     ap.add_argument("--dead-offset", type=int, default=0, help="配合 --list-dead：跳过最前面多少条（默认 0）")
+    ap.add_argument("--stats", action="store_true", help="只读打印当前 topic 的队列统计（ready/inflight/dead）后直接退出、不消费")
     ap.add_argument(
         "--visibility-s", type=float, default=30.0, help="消息可见性超时秒数；处理中按 1/3 周期续租"
     )
@@ -229,8 +230,26 @@ def main() -> None:
         ap.error("--list-dead 是只读查看，不能与 --redrive-dead / --purge-dead 同用")
     if args.redrive_dead and args.purge_dead:
         ap.error("--redrive-dead 与 --purge-dead 不能同时使用")
+    if args.stats and (args.list_dead or args.redrive_dead or args.purge_dead):
+        ap.error("--stats 是只读查看，不能与 --list-dead / --redrive-dead / --purge-dead 同用")
 
     q = SQLiteQueue(args.queue)
+    if args.stats:
+        raw = q.stats(args.topic)
+        print(
+            json.dumps(
+                {
+                    "action": "stats",
+                    "topic": args.topic,
+                    "ready": raw.get("ready", 0),
+                    "inflight": raw.get("inflight", 0),
+                    "dead": raw.get("dead", 0),
+                },
+                ensure_ascii=False,
+            )
+        )
+        q.close()
+        return
     if args.list_dead:
         limit = None if args.dead_limit == 0 else args.dead_limit
         dead = q.dead_letters(args.topic, limit=limit, offset=args.dead_offset)
