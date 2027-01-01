@@ -172,14 +172,29 @@ class SQLiteQueue:
             rows = self._conn.execute(sql + " GROUP BY state", args).fetchall()
             return {state: int(n) for state, n in rows}
 
-    def dead_letters(self, topic: str | None = None) -> list[Message]:
+    def dead_letters(
+        self, topic: str | None = None, *, limit: int | None = None, offset: int = 0
+    ) -> list[Message]:
+        """查看死信（按 id 升序），支持 ``topic`` 过滤与 ``limit`` / ``offset`` 分页。
+
+        ``limit`` 为 None 表示不限条数；``limit=0`` 返回空列表；``limit`` / ``offset``
+        为负抛 ``ValueError``。死信总量不变，分页只影响本次返回的切片。
+        """
+        if limit is not None and limit < 0:
+            raise ValueError("limit must be >= 0")
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
         with self._lock:
             sql = "SELECT id, topic, payload, headers, attempts FROM messages WHERE state='dead'"
-            args: tuple[Any, ...] = ()
+            args: list[Any] = []
             if topic:
                 sql += " AND topic=?"
-                args = (topic,)
-            rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
+                args.append(topic)
+            sql += " ORDER BY id"
+            if limit is not None or offset:
+                sql += " LIMIT ? OFFSET ?"
+                args.extend([-1 if limit is None else limit, offset])
+            rows = self._conn.execute(sql, args).fetchall()
             return [
                 Message(
                     id=int(r[0]),

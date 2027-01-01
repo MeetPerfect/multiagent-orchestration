@@ -4,7 +4,7 @@
 最容易漏的工程问题写成可验证的代码：**幂等、三级预算、可重试退避、失败降级、
 断点续跑、并发与成本配额、审批闸门、归并裁决、跨进程链路透传**。
 
-576 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
+586 个用例全绿；真实模型在 SimCRUD（3 片）与 xiaohongshu（12 片）上跑通，
 实测数据见仓库根 README。
 
 ## 快速开始
@@ -20,7 +20,7 @@ PYTHONPATH=src python3 -m orchestra.replay --update-baseline  # 认可当前表�
 PYTHONPATH=src python3 -m orchestra.replay --json-out out.json  # 机器可读结果：ok/baseline_found/problems/variants
 PYTHONPATH=src python3 -m orchestra.live_replay          # 真实输出 golden 回放（离线）
 PYTHONPATH=src python3 examples/mq_demo.py --tasks 3     # 跨进程 traceparent 验收
-python3 -m unittest discover -s tests -v                 # 576 个用例
+python3 -m unittest discover -s tests -v                 # 586 个用例
 pip install . && orchestra-demo --runs 2                  # 或装成 console script 再跑
 ```
 
@@ -175,7 +175,7 @@ report = await dispatcher.run("scan:repo", subtasks)   # 每条消息头带 trac
 - **失败重投指数退避**：`worker.retry_delay(attempt, base_s, *, max_s=300.0)` 返回 `base_s * 2**(attempt-1)` 封顶 `max_s`（`base_s=0` 立即重投；`attempt<1 / base_s<0 / max_s<=0` 抛 `ValueError`）；`orchestra.worker --retry-backoff-s`（默认 0，负数报参数错退出码 2）重投时走 `nack(..., delay_s=delay)`，输出行多带 `delay_s` 字段
 - **SIGTERM 软停止**：`worker.install_stop_handler(stop_event)` 把 SIGTERM 转成事件（不在 handler 里直接退出）；主循环在取下一轮消息前检查，先把手头这条 ack / requeue 完再停并输出 `{"action": "stopped", "handled": n}`，退出码 0，避免重启/缩容时留下「做完了没确认」的重复投递；非主线程/平台不支持时返回 False 退化为默认行为
 - **死信保留链路头**：进 dead 的消息照样带 traceparent，事后能对着 trace 查
-- **死信重放 / 清理**：`SQLiteQueue.redrive(topic=None, *, delay_s=0.0) -> int` 把 dead 置回 ready（attempts 归零、headers 原样保留，重放后的重试仍挂在同一条 trace 下）；`delay_s > 0` 重放为延迟可见（`visible_at = now + delay_s`）用于错峰重放，负数按 0；`purge_dead(topic=None) -> int` 物理删除。CLI 入口 `worker --redrive-dead [--redrive-delay-s N]` / `--purge-dead`（`--redrive-delay-s` 负数退出码 2；仅延迟 > 0 时输出带 `delay_s`，兼容旧输出形状），配合 `--max 0` 只做运维动作不消费
+- **死信查看 / 重放 / 清理**：`SQLiteQueue.dead_letters(topic=None, *, limit=None, offset=0)` 按 id 升序分页返回死信（`limit=None` 不限、`0` 返回空；负 `limit`/`offset` 抛 `ValueError`）；`redrive(topic=None, *, delay_s=0.0) -> int` 把 dead 置回 ready（attempts 归零、headers 原样保留，重放后的重试仍挂在同一条 trace 下）；`delay_s > 0` 重放为延迟可见（`visible_at = now + delay_s`）用于错峰重放，负数按 0；`purge_dead(topic=None) -> int` 物理删除。CLI 入口 `worker --list-dead [--dead-limit N] [--dead-offset M]` / `--redrive-dead [--redrive-delay-s N]` / `--purge-dead`（`--dead-limit` 默认 50、0 表示不限，负数退出码 2；`--list-dead` 每条死信一行 `dead-letter` JSON 含 id/topic/attempts/traceparent/payload，末尾一行 `list-dead` 汇总 count/offset/limit），配合 `--max 0` 只做运维动作不消费
 
 验收脚本：`PYTHONPATH=src python3 examples/mq_demo.py --tasks 3`，真起 3 个子进程，
 校验同一条 trace、父子关系、往返回调链，不满足退出码 1。
@@ -325,7 +325,7 @@ src/orchestra/
   ledger.py        租户×天 token 账本（SQLite 落盘），入口检查 + 预占-结算 + 实际记账
   quality.py       findings 质量抽检：确定性抽样、标注表导出、准确率 + Wilson 95% CI + ECE/MCE 校准 + Brier 分数；--json-out 导出评分 JSON
   mq.py            SQLite 队列：at-least-once、可见性超时、在途续租（extend_visibility）、死信（含 redrive/purge_dead），消息头随消息落盘；公开方法内部 RLock 线程安全（consume 回收+选取+标记原子）
-  worker.py        独立进程消费者，从消息头续上 trace，结果回传同样带头；--redrive-dead / --purge-dead 运维死信；--visibility-s + VisibilityHeartbeat 处理期间后台续租；--retry-backoff-s 失败重投指数退避；--redrive-delay-s 死信延迟重放；SIGTERM 软停止（处理完当前消息再退）
+  worker.py        独立进程消费者，从消息头续上 trace，结果回传同样带头；--list-dead / --redrive-dead / --purge-dead 运维死信；--visibility-s + VisibilityHeartbeat 处理期间后台续租；--retry-backoff-s 失败重投指数退避；--redrive-delay-s 死信延迟重放；SIGTERM 软停止（处理完当前消息再退）
   dispatch.py      MQDispatcher：投递子任务并回收结果，语义对齐 Orchestrator.run
   live_replay.py   真实模型 golden 回放：状态 / token 记账 / 关键结论 / 冲突数
   render_html.py   报告渲染：HTML 全量转义 + CSV 公式注入中和
@@ -335,7 +335,7 @@ src/orchestra/
   otel.py          手写 OTLP/HTTP JSON 导出（不依赖 SDK，id/parent 完全可控）
   cli.py           单次演示
   replay.py        回归回放 CLI
-tests/             576 个用例，覆盖下面判据
+tests/             586 个用例，覆盖下面判据
 fixtures/          regression.jsonl（16 个用例）+ baseline.json（快照）
                    live-recordings/（真实模型原文）+ live-cases.json（golden 期望）
 examples/          live_run.py / live_scan.py / record_live.py / mq_demo.py / otel_demo.py

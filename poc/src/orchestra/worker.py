@@ -202,6 +202,9 @@ def main() -> None:
         "--redrive-delay-s", type=float, default=0.0, help="配合 --redrive-dead：重放后延迟多少秒才可见（默认 0 立即）"
     )
     ap.add_argument("--purge-dead", action="store_true", help="开始消费前物理删除死信")
+    ap.add_argument("--list-dead", action="store_true", help="列出死信（每条一行 JSON）不消费，配合 --max 0")
+    ap.add_argument("--dead-limit", type=int, default=50, help="配合 --list-dead：最多列出多少条（默认 50，0 表示不限）")
+    ap.add_argument("--dead-offset", type=int, default=0, help="配合 --list-dead：跳过最前面多少条（默认 0）")
     ap.add_argument(
         "--visibility-s", type=float, default=30.0, help="消息可见性超时秒数；处理中按 1/3 周期续租"
     )
@@ -218,8 +221,41 @@ def main() -> None:
         ap.error("--retry-backoff-s 不能为负数")
     if args.redrive_delay_s < 0:
         ap.error("--redrive-delay-s 不能为负数")
+    if args.dead_limit < 0:
+        ap.error("--dead-limit 不能为负数")
+    if args.dead_offset < 0:
+        ap.error("--dead-offset 不能为负数")
 
     q = SQLiteQueue(args.queue)
+    if args.list_dead:
+        limit = None if args.dead_limit == 0 else args.dead_limit
+        dead = q.dead_letters(args.topic, limit=limit, offset=args.dead_offset)
+        for m in dead:
+            print(
+                json.dumps(
+                    {
+                        "action": "dead-letter",
+                        "id": m.id,
+                        "topic": m.topic,
+                        "attempts": m.attempts,
+                        "traceparent": m.traceparent(),
+                        "payload": m.payload,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        print(
+            json.dumps(
+                {
+                    "action": "list-dead",
+                    "topic": args.topic,
+                    "count": len(dead),
+                    "offset": args.dead_offset,
+                    "limit": limit,
+                },
+                ensure_ascii=False,
+            )
+        )
     if args.redrive_dead:
         n = q.redrive(args.topic, delay_s=args.redrive_delay_s)
         line: dict[str, Any] = {"action": "redrive-dead", "topic": args.topic, "count": n}
