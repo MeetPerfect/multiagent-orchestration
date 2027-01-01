@@ -202,7 +202,7 @@ def main() -> None:
         "--redrive-delay-s", type=float, default=0.0, help="配合 --redrive-dead：重放后延迟多少秒才可见（默认 0 立即）"
     )
     ap.add_argument("--purge-dead", action="store_true", help="开始消费前物理删除死信")
-    ap.add_argument("--list-dead", action="store_true", help="列出死信（每条一行 JSON）不消费，配合 --max 0")
+    ap.add_argument("--list-dead", action="store_true", help="只读查看死信（每条一行 JSON）后直接退出、不消费；不能与 --redrive-dead / --purge-dead 同用")
     ap.add_argument("--dead-limit", type=int, default=50, help="配合 --list-dead：最多列出多少条（默认 50，0 表示不限）")
     ap.add_argument("--dead-offset", type=int, default=0, help="配合 --list-dead：跳过最前面多少条（默认 0）")
     ap.add_argument(
@@ -225,6 +225,10 @@ def main() -> None:
         ap.error("--dead-limit 不能为负数")
     if args.dead_offset < 0:
         ap.error("--dead-offset 不能为负数")
+    if args.list_dead and (args.redrive_dead or args.purge_dead):
+        ap.error("--list-dead 是只读查看，不能与 --redrive-dead / --purge-dead 同用")
+    if args.redrive_dead and args.purge_dead:
+        ap.error("--redrive-dead 与 --purge-dead 不能同时使用")
 
     q = SQLiteQueue(args.queue)
     if args.list_dead:
@@ -256,6 +260,9 @@ def main() -> None:
                 ensure_ascii=False,
             )
         )
+        # 只读查看：列出后直接退出，不消费任何消息（不受 --max 影响）
+        q.close()
+        return
     if args.redrive_dead:
         n = q.redrive(args.topic, delay_s=args.redrive_delay_s)
         line: dict[str, Any] = {"action": "redrive-dead", "topic": args.topic, "count": n}
