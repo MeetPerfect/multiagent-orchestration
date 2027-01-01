@@ -1,7 +1,7 @@
 # Estuary · 值班运维手册（Runbook）
 
 > 适用于 `poc/` 下的代码。命令默认在 **`poc/` 目录**下执行（`PYTHONPATH=src python3 …`）。
-> 所有命令都在本仓库 593 个用例对应的 main 上验证过，可直接复制。
+> 所有命令都在本仓库 599 个用例对应的 main 上验证过，可直接复制。
 
 ## 0. 一键体检
 
@@ -72,6 +72,8 @@ SqliteCheckpointStore("state.db").purge_stale(7 * 86400)        # max_age_s 必�
 # 只读查看：列出后直接退出、不消费任何消息（不受 --max 影响）
 PYTHONPATH=src python3 -m orchestra.worker --queue q.db --topic scan --spans spans.jsonl --list-dead
 PYTHONPATH=src python3 -m orchestra.worker --queue q.db --topic scan --spans spans.jsonl --list-dead --dead-limit 20 --dead-offset 20
+# 只读队列快照：ready / inflight / dead（缺失状态补 0），不消费
+PYTHONPATH=src python3 -m orchestra.worker --queue q.db --topic scan --spans spans.jsonl --stats
 # 只做运维动作、不消费（--max 0）
 PYTHONPATH=src python3 -m orchestra.worker --queue q.db --topic scan --spans spans.jsonl --max 0 --redrive-dead
 PYTHONPATH=src python3 -m orchestra.worker --queue q.db --topic scan --spans spans.jsonl --max 0 --purge-dead
@@ -91,6 +93,7 @@ q.close()
 - 输出为一行 JSON：`{"action": "redrive-dead", "topic": "scan", "count": n}`。
 - `--list-dead` 每条死信输出一行 `{"action": "dead-letter", "id", "topic", "attempts", "traceparent", "payload"}`，末尾一行 `{"action": "list-dead", "topic", "count", "offset", "limit"}`；`--dead-limit` 默认 50、`0` 为不限，`--dead-offset` 跳过最前 N 条（都按 id 升序、负数报参数错退出码 2）。
 - `--list-dead` 是纯只读模式：列出后进程直接退出、不消费消息（即使 `--max` 为默认 1 或更大）；与 `--redrive-dead` / `--purge-dead` 同用，或 `--redrive-dead` 与 `--purge-dead` 同用，均参数错退出码 2 且不改队列。
+- `--stats` 只读打印队列快照一行 `{"action": "stats", "topic", "ready", "inflight", "dead"}`（零值键也补齐）后直接退出、不消费；不能与 `--list-dead` / `--redrive-dead` / `--purge-dead` 同用（退出码 2）。
 - 长任务防重投：`orchestra.worker --visibility-s 30` 会在处理期间起 `VisibilityHeartbeat` 后台按 1/3 可见期自动续租（返回 False = 消息已不是你的，自动停手）；手工场景也可直接 `q.extend_visibility(msg.id, 30.0, expected_attempts=msg.attempts)`。
 - 优雅停机：向 worker 进程发 `SIGTERM`（Ctrl-C 之外的容器/系统 kill 默认信号）时，worker 不立即退出，而是把手头这条消息处理完、ack 或按退避 requeue 后退出，输出 `{"action": "stopped", "handled": n}` 且退出码 0；其余 ready 消息留在队列里给下一个 worker。
 
