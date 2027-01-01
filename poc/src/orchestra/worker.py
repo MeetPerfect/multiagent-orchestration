@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -33,6 +34,26 @@ from .tracing import (
     parse_traceparent,
     traceparent,
 )
+
+
+def install_stop_handler(stop_event: threading.Event) -> bool:
+    """把 SIGTERM 转成「处理完当前这条就停」的软停止信号，返回是否安装成功。
+
+    不在 handler 里直接退出：当前消息可能正处在 ack/nack 与结果回传之间，
+    半途退出会留下"做完了没确认"的重复投递。只置事件，主循环在下一次取消息前看到。
+    """
+    if not hasattr(signal, "SIGTERM"):
+        return False
+
+    def _on_term(signum: int, frame: Any) -> None:
+        stop_event.set()
+
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+    except (ValueError, OSError):
+        # 非主线程或平台不支持注册 handler：退化为不处理 SIGTERM
+        return False
+    return True
 
 
 class VisibilityHeartbeat:
@@ -208,8 +229,10 @@ def main() -> None:
     if args.purge_dead:
         n = q.purge_dead(args.topic)
         print(json.dumps({"action": "purge-dead", "topic": args.topic, "count": n}, ensure_ascii=False))
+    stop_event = threading.Event()
+    install_stop_handler(stop_event)
     handled = 0
-    while handled < args.max:
+    while handled < args.max and not stop_event.is_set():
         msg = q.consume(args.topic, visibility_s=args.visibility_s)
         if msg is None:
             break
@@ -244,6 +267,8 @@ def main() -> None:
             q.ack(msg.id)
             print(json.dumps({"msg": msg.id, "action": "ack", **result}, ensure_ascii=False))
         handled += 1
+    if stop_event.is_set():
+        print(json.dumps({"action": "stopped", "handled": handled}, ensure_ascii=False))
     q.close()
 
 
