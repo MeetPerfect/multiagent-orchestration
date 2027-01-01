@@ -97,14 +97,14 @@ class TestWorkerCliHeartbeat(unittest.TestCase):
             spans = Path(tmp) / "spans.jsonl"
             q = SQLiteQueue(qpath)
             try:
-                q.publish("scan", {"task_id": "slow", "work_s": 0.6})
+                q.publish("scan", {"task_id": "slow", "work_s": 1.5})
                 env = dict(os.environ)
                 env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
                 proc = subprocess.Popen(
                     [
                         sys.executable, "-m", "orchestra.worker",
                         "--queue", str(qpath), "--topic", "scan", "--spans", str(spans),
-                        "--max", "1", "--visibility-s", "0.12",
+                        "--max", "1", "--visibility-s", "0.6",
                     ],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                 )
@@ -113,8 +113,8 @@ class TestWorkerCliHeartbeat(unittest.TestCase):
                 while time.monotonic() < deadline and q.stats("scan").get("inflight") != 1:
                     time.sleep(0.01)
                 self.assertEqual(q.stats("scan").get("inflight"), 1)
-                # 超过原可见期 0.12s 之后仍应 inflight（heartbeat 已续租），拿不到重复消息
-                time.sleep(0.3)
+                # 超过原可见期 0.3s（约 1.5 个续租周期）之后仍应 inflight（heartbeat 已续租）
+                time.sleep(1.0)
                 self.assertIsNone(q.consume("scan"))
                 out, err = proc.communicate(timeout=10)
                 self.assertEqual(proc.returncode, 0, err)
