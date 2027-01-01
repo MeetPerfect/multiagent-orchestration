@@ -19,6 +19,7 @@ import json
 import sqlite3
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -224,14 +225,30 @@ class SQLiteQueue:
             self._conn.commit()
             return int(cur.rowcount)
 
-    def purge_dead(self, topic: str | None = None) -> int:
-        """物理删除死信，返回删除条数。"""
+    def purge_dead(self, topic: str | None = None, *, ids: Iterable[int] | None = None) -> int:
+        """物理删除死信，返回删除条数。
+
+        ``ids`` 为 None 时删除该 topic 下全部死信；给出 id 集合时只删其中仍是死信的那些
+        （不是死信或已不存在的 id 静默忽略，不报错）。``ids=[]`` 是空操作返回 0，
+        不会退化成"删全部"。非正整数 id 抛 ``ValueError``；结果条数不会超过去重后的 id 数。
+        """
         with self._lock:
             sql = "DELETE FROM messages WHERE state='dead'"
-            args: tuple[Any, ...] = ()
+            args: list[Any] = []
             if topic:
                 sql += " AND topic=?"
-                args = (topic,)
+                args.append(topic)
+            if ids is not None:
+                clean: list[int] = []
+                for raw in ids:
+                    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+                        raise ValueError(f"ids 只能包含正整数: {raw!r}")
+                    if raw not in clean:
+                        clean.append(raw)
+                if not clean:
+                    return 0
+                sql += " AND id IN (" + ",".join("?" for _ in clean) + ")"
+                args.extend(clean)
             cur = self._conn.execute(sql, args)
             self._conn.commit()
             return int(cur.rowcount)

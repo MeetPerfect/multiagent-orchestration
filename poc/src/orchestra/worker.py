@@ -202,6 +202,11 @@ def main() -> None:
         "--redrive-delay-s", type=float, default=0.0, help="配合 --redrive-dead：重放后延迟多少秒才可见（默认 0 立即）"
     )
     ap.add_argument("--purge-dead", action="store_true", help="开始消费前物理删除死信")
+    ap.add_argument(
+        "--purge-dead-ids",
+        default="",
+        help="只删除指定 id 的死信（逗号分隔正整数）；与 --purge-dead / --redrive-dead / --list-dead / --stats 互斥",
+    )
     ap.add_argument("--list-dead", action="store_true", help="只读查看死信（每条一行 JSON）后直接退出、不消费；不能与 --redrive-dead / --purge-dead 同用")
     ap.add_argument("--dead-limit", type=int, default=50, help="配合 --list-dead：最多列出多少条（默认 50，0 表示不限）")
     ap.add_argument("--dead-offset", type=int, default=0, help="配合 --list-dead：跳过最前面多少条（默认 0）")
@@ -232,6 +237,14 @@ def main() -> None:
         ap.error("--redrive-dead 与 --purge-dead 不能同时使用")
     if args.stats and (args.list_dead or args.redrive_dead or args.purge_dead):
         ap.error("--stats 是只读查看，不能与 --list-dead / --redrive-dead / --purge-dead 同用")
+    purge_ids: list[int] | None = None
+    raw_ids = args.purge_dead_ids.strip()
+    if raw_ids:
+        if not all(part.isdigit() and int(part) > 0 for part in raw_ids.split(",")):
+            ap.error("--purge-dead-ids 必须是逗号分隔的正整数")
+        if args.list_dead or args.redrive_dead or args.purge_dead or args.stats:
+            ap.error("--purge-dead-ids 不能与 --list-dead / --redrive-dead / --purge-dead / --stats 同用")
+        purge_ids = [int(part) for part in raw_ids.split(",")]
 
     q = SQLiteQueue(args.queue)
     if args.stats:
@@ -291,6 +304,14 @@ def main() -> None:
     if args.purge_dead:
         n = q.purge_dead(args.topic)
         print(json.dumps({"action": "purge-dead", "topic": args.topic, "count": n}, ensure_ascii=False))
+    if purge_ids is not None:
+        n = q.purge_dead(args.topic, ids=purge_ids)
+        print(
+            json.dumps(
+                {"action": "purge-dead", "topic": args.topic, "count": n, "ids": purge_ids},
+                ensure_ascii=False,
+            )
+        )
     stop_event = threading.Event()
     install_stop_handler(stop_event)
     handled = 0
