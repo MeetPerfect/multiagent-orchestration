@@ -198,6 +198,19 @@ class ApprovalDesk:
                     counts[ticket.status] += 1
             return {"total": len(self._tickets), **counts}
 
+    def metrics_text(self) -> str:
+        """Prometheus 文本暴露格式（0.0.4）的工单数快照：每个状态一个 ``approval_tickets{status=...}`` gauge。
+
+        标签值只来自固定的三个合法状态，不含用户输入；行尾统一 ``\n``，可直接被抓取端解析。
+        """
+        counts = self.stats()
+        lines = [
+            "# HELP approval_tickets 审批台当前工单数（按状态：pending / approved / denied）",
+            "# TYPE approval_tickets gauge",
+        ]
+        lines.extend(f'approval_tickets{{status="{status}"}} {counts.get(status, 0)}' for status in VALID_STATUSES)
+        return "\n".join(lines) + "\n"
+
     def restore_from_audit(self) -> int:
         """按审计 JSONL 回放重建工单表（进程重启后恢复），返回恢复的工单数。
 
@@ -485,6 +498,18 @@ def make_handler(desk: ApprovalDesk, token: str | None = None):
                     self._send(500, {"error": "audit log corrupted", "detail": str(exc)[:200]})
                     return
                 self._send(200, {"events": events})
+                return
+
+            # /metrics：Prometheus 文本抓取端点（与 /api/* 同一 Bearer 鉴权）
+            if parts == ["metrics"]:
+                if not self._authorized():
+                    self._send(401, {"error": "unauthorized"})
+                    return
+                self._send(
+                    200,
+                    desk.metrics_text().encode("utf-8"),
+                    "text/plain; version=0.0.4; charset=utf-8",
+                )
                 return
 
             # /api/stats：各状态工单数

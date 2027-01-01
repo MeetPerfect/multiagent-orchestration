@@ -1,7 +1,7 @@
 # Estuary · 值班运维手册（Runbook）
 
 > 适用于 `poc/` 下的代码。命令默认在 **`poc/` 目录**下执行（`PYTHONPATH=src python3 …`）。
-> 所有命令都在本仓库 599 个用例对应的 main 上验证过，可直接复制。
+> 所有命令都在本仓库 607 个用例对应的 main 上验证过，可直接复制。
 
 ## 0. 一键体检
 
@@ -104,6 +104,7 @@ PYTHONPATH=src python3 examples/approval_demo.py --port 8765 --audit approvals.j
 # 浏览器打开 http://127.0.0.1:8765/ ；去掉 --auto 即人工点「批准 / 拒绝」
 ```
 
+- Prometheus 抓取：`GET /metrics`（与 `/api/` 同一 Bearer 鉴权，未配置 token 时开放）返回 `text/plain; version=0.0.4`，内容为 `approval_tickets{status="pending|approved|denied"} <n>` 三条 gauge，可直接写进 scrape config。
 - 审计文件是 append-only JSONL：`created` / `decided` / `decide_ignored`。
 - HTTP 查看（如启了 `token`，与 `/api/` 一样带 `Authorization: Bearer <token>`）：
   `GET /api/audit` → `{"events": [...]}`（可加 `?event=decided&ticket_id=<id>&limit=50` 过滤，`limit` 取最近 N 条）；审计文件损坏时回 500 `audit log corrupted`。
